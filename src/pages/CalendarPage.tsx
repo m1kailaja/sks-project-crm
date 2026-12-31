@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { CalendarDays, ChevronLeft, ChevronRight, Clock3 } from "lucide-react";
+import { CalendarDays, ChevronLeft, ChevronRight, Clock3, Plus } from "lucide-react";
 import { ClassScheduleDialog } from "@/components/ClassScheduleDialog";
 import {
   E_IN,
@@ -264,13 +264,10 @@ export function CalendarPage({
             schedules={classSchedules}
             onChanged={onRefresh}
             trigger={
-              <button
-                type="button"
-                className="fy-focus inline-flex h-11 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-full px-5 text-[14px] font-medium transition-[background-color,box-shadow,color] duration-200 sm:h-12 sm:px-6 sm:text-[15px] fy-primary"
-              >
-                <Clock3 className="h-5 w-5" />
+              <Magnetic className="fy-primary rounded-full">
+                <Plus className="h-5 w-5" />
                 {t("Add class schedule")}
-              </button>
+              </Magnetic>
             }
           />
         ) : null}

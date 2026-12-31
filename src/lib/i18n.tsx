@@ -480,6 +480,10 @@ const INDONESIAN: Record<string, string> = {
   "Back to sign in": "Kembali ke halaman masuk",
   "Have a password reset code?": "Punya kode pengaturan ulang kata sandi?",
   "Your password is protected using a one-way password hash. SKS Project never stores it in readable form.": "Kata sandi Anda dilindungi dengan hash satu arah. SKS Project tidak pernah menyimpannya dalam bentuk yang dapat dibaca.",
+  "Show password": "Tampilkan kata sandi",
+  "Hide password": "Sembunyikan kata sandi",
+  Show: "Tampilkan",
+  Hide: "Sembunyikan",
   "Need an invite? Contact your workspace administrator.": "Perlu undangan? Hubungi administrator ruang kerja.",
   "Set up your workspace": "Siapkan ruang kerja",
   "Create the SKS Project workspace and your PM account. Rio, Rully, Farrel, and Futtuh will be invited as members and can choose their own passwords.": "Buat ruang kerja SKS Project dan akun PM Anda. Rio, Rully, Farrel, dan Futtuh akan diundang sebagai anggota dan dapat memilih kata sandi sendiri.",
@@ -513,9 +517,9 @@ const LanguageContext = createContext<LanguageContextValue | null>(null);
 function readLanguage(): Language {
   try {
     const stored = window.localStorage.getItem(STORAGE_KEY);
-    return stored === "en" || stored === "id" ? stored : "id";
+    return stored === "en" || stored === "id" ? stored : "en";
   } catch {
-    return "id";
+    return "en";
   }
 }
 

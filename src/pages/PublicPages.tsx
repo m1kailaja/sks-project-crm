@@ -7,6 +7,8 @@ import {
   Copy,
   CheckCircle2,
   ChevronRight,
+  Eye,
+  EyeOff,
   FolderKanban,
   LockKeyhole,
   ShieldCheck,
@@ -243,6 +245,7 @@ export function LoginPage({
   const [resetCode, setResetCode] = useState(
     () => getUrlCode("reset")
   );
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -321,7 +324,19 @@ export function LoginPage({
             )}
             <label className="block space-y-1.5 text-xs font-medium text-slate-700">
               {mode === "login" ? t("Password") : t("New password")}
-              <input type="password" autoComplete={mode === "login" ? "current-password" : "new-password"} required minLength={mode === "login" ? 1 : 12} maxLength={256} value={password} onChange={(event) => setPassword(event.target.value)} className="w-full rounded-xl border border-slate-200 px-3.5 py-3 text-sm font-normal outline-none transition focus:border-emerald-400 focus:ring-4 focus:ring-emerald-100" placeholder={mode === "login" ? t("Your password") : t("At least 12 characters")} />
+              <span className="relative block">
+                <input type={showPassword ? "text" : "password"} autoComplete={mode === "login" ? "current-password" : "new-password"} required minLength={mode === "login" ? 1 : 12} maxLength={256} value={password} onChange={(event) => setPassword(event.target.value)} className="w-full rounded-xl border border-slate-200 px-3.5 py-3 pr-20 text-sm font-normal outline-none transition focus:border-emerald-400 focus:ring-4 focus:ring-emerald-100" placeholder={mode === "login" ? t("Your password") : t("At least 12 characters")} />
+                <button
+                  type="button"
+                  aria-label={t(showPassword ? "Hide password" : "Show password")}
+                  aria-pressed={showPassword}
+                  onClick={() => setShowPassword((visible) => !visible)}
+                  className="absolute inset-y-0 right-0 inline-flex items-center gap-1.5 rounded-r-xl px-3 text-xs font-semibold text-slate-500 transition hover:text-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500"
+                >
+                  {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                  {t(showPassword ? "Hide" : "Show")}
+                </button>
+              </span>
               {mode !== "login" && <span className="block font-normal text-slate-400">{t("Use at least 12 characters.")}</span>}
             </label>
             <button type="submit" disabled={submitting} className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-semibold text-white shadow-md shadow-emerald-200/70 transition hover:bg-emerald-700 disabled:cursor-wait disabled:opacity-60">

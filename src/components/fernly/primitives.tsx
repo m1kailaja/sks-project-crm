@@ -3,6 +3,7 @@ import {
   useId,
   useRef,
   useState,
+  type MouseEventHandler,
   type ReactNode,
 } from "react";
 import {
@@ -11,6 +12,7 @@ import {
   useMotionValue,
   useReducedMotion,
   useSpring,
+  type HTMLMotionProps,
   type Variants,
 } from "motion/react";
 import type { LucideIcon } from "lucide-react";
@@ -187,14 +189,16 @@ export function Magnetic({
   label,
   disabled,
   type = "button",
+  style,
+  ...buttonProps
 }: {
   children: ReactNode;
   className?: string;
-  onClick?: () => void;
+  onClick?: MouseEventHandler<HTMLButtonElement>;
   label?: string;
   disabled?: boolean;
   type?: "button" | "submit";
-}) {
+} & Omit<HTMLMotionProps<"button">, "children" | "className" | "onClick" | "type">) {
   const reduce = useReducedMotion();
   const mx = useMotionValue(0);
   const my = useMotionValue(0);
@@ -206,7 +210,8 @@ export function Magnetic({
       disabled={disabled}
       aria-label={label}
       onClick={onClick}
-      style={{ x, y }}
+      {...buttonProps}
+      style={{ ...style, x, y }}
       onPointerMove={(e) => {
         if (reduce || disabled || e.pointerType !== "mouse") return;
         const r = e.currentTarget.getBoundingClientRect();
