@@ -1,0 +1,123 @@
+import { z } from "zod";
+
+export function isSafeHttpUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+const optionalUrlSchema = z
+  .string()
+  .trim()
+  .max(2000, "URL is too long")
+  .transform((v) => (v === "" ? null : v))
+  .nullable()
+  .optional()
+  .refine((v) => !v || isSafeHttpUrl(v), {
+    message: "URL must start with http:// or https://",
+  });
+
+const optionalDateSchema = z
+  .string()
+  .trim()
+  .transform((v) => (v === "" ? null : v))
+  .nullable()
+  .optional()
+  .refine((v) => !v || /^\d{4}-\d{2}-\d{2}$/.test(v), {
+    message: "Date must use YYYY-MM-DD format",
+  });
+
+export const createProjectSchema = z.object({
+  name: z.string().trim().min(1, "Project name is required").max(160),
+  semester: z
+    .string()
+    .trim()
+    .max(80)
+    .transform((v) => (v === "" ? null : v))
+    .nullable()
+    .optional(),
+  deadline: optionalDateSchema,
+});
+
+export const createTaskSchema = z.object({
+  project_id: z.coerce.number().int().positive("Project is required"),
+  assignee_ids: z.array(z.coerce.number().int().positive()).min(1).max(50).optional(),
+  assignee_id: z.coerce.number().int().positive().optional(),
+  title: z.string().trim().min(1, "Task title is required").max(220),
+  due_date: optionalDateSchema,
+  proof_url: optionalUrlSchema,
+}).transform((data) => ({
+  ...data,
+  assignee_ids: [...new Set(data.assignee_ids ?? (data.assignee_id ? [data.assignee_id] : []))],
+})).refine((data) => data.assignee_ids.length > 0, {
+  message: "At least one assignee is required",
+});
+
+export const updateTaskSchema = z
+  .object({
+    status: z.enum(["todo", "doing", "done"]).optional(),
+    proof_url: optionalUrlSchema,
+    title: z.string().trim().min(1).max(220).optional(),
+    due_date: optionalDateSchema,
+    assignee_id: z.coerce.number().int().positive().optional(),
+    assignee_ids: z.array(z.coerce.number().int().positive()).min(1).max(50).optional(),
+  })
+  .refine(
+    (data) =>
+      data.status !== undefined ||
+      data.proof_url !== undefined ||
+      data.title !== undefined ||
+      data.due_date !== undefined ||
+      data.assignee_id !== undefined ||
+      data.assignee_ids !== undefined,
+    { message: "Provide at least one field to update" }
+  );
+
+export const usernameSchema = z
+  .string()
+  .trim()
+  .min(3, "Username must be at least 3 characters")
+  .max(32, "Username must be 32 characters or fewer")
+  .regex(/^[a-zA-Z0-9._-]+$/, "Use only letters, numbers, dots, underscores, and hyphens")
+  .transform((username) => username.toLowerCase());
+
+export const createHelpRequestSchema = z.object({
+  recipient_id: z.coerce.number().int().positive(),
+  task_id: z.union([z.coerce.number().int().positive(), z.literal(""), z.null()]).optional()
+    .transform((value) => value === "" || value === undefined ? null : value),
+  message: z.string().trim().min(1).max(4000),
+});
+
+export const helpRequestMessageSchema = z.object({
+  message: z.string().trim().min(1).max(4000),
+});
+
+export const createFileSchema = z
+  .object({
+    project_id: z
+      .union([z.coerce.number().int().positive(), z.literal(""), z.null()])
+      .optional()
+      .transform((v) => (v === "" || v === undefined ? null : v)),
+    title: z.string().trim().min(1, "Title is required").max(200),
+    type: z
+      .string()
+      .trim()
+      .max(60)
+      .transform((v) => (v === "" ? null : v))
+      .nullable()
+      .optional(),
+    drive_url: optionalUrlSchema,
+    repo_url: optionalUrlSchema,
+  })
+  .refine((data) => Boolean(data.drive_url || data.repo_url), {
+    message: "Provide at least a Drive link or a Git repository link",
+  });
+
+export function parsePositiveIntId(raw: string): number | null {
+  if (!/^\d+$/.test(raw)) return null;
+  const n = Number.parseInt(raw, 10);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}

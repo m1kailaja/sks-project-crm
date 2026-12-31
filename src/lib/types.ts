@@ -1,0 +1,140 @@
+export type Role = "pm" | "member";
+export type TaskStatus = "todo" | "doing" | "done";
+
+export interface Member {
+  id: number;
+  name: string;
+  email: string;
+  username?: string | null;
+  role: Role;
+}
+
+export interface MeResponse {
+  member: Member;
+  authMode: "access" | "dev" | "password";
+  workspace_name?: string;
+  devMembers?: Member[];
+}
+
+export interface ProjectSummary {
+  id: number;
+  name: string;
+  semester: string | null;
+  deadline: string | null;
+  total: number;
+  done: number;
+  doing: number;
+  todo: number;
+  overdue: number;
+  stale: number;
+  percentage: number | null;
+  label: string;
+  file_count: number;
+}
+
+export interface TaskItem {
+  id: number;
+  project_id: number;
+  assignee_id: number;
+  assignee_ids: number[];
+  assignee_names: string[];
+  title: string;
+  status: TaskStatus;
+  proof_url: string | null;
+  due_date: string | null;
+  updated_at: string;
+  project_name: string;
+  project_semester: string | null;
+  assignee_name: string;
+  assignee_email: string;
+  is_overdue: boolean;
+  days_overdue: number;
+  is_stale: boolean;
+  days_since_update: number;
+}
+
+export interface MemberProgress {
+  id: number;
+  name: string;
+  email: string;
+  username?: string | null;
+  role: Role;
+  total: number;
+  done: number;
+  doing: number;
+  todo: number;
+  overdue: number;
+  stale: number;
+  percentage: number | null;
+  label: string;
+  open_tasks: TaskItem[];
+}
+
+export interface HelpRequestMessage {
+  id: number;
+  request_id: number;
+  sender_id: number;
+  sender_name: string;
+  body: string;
+  created_at: string;
+}
+
+export interface HelpRequest {
+  id: number;
+  workspace_id: number;
+  requester_id: number;
+  recipient_id: number;
+  task_id: number | null;
+  status: "open" | "resolved";
+  created_at: string;
+  updated_at: string;
+  requester_name: string;
+  recipient_name: string;
+  task_title: string | null;
+  messages: HelpRequestMessage[];
+}
+
+export interface ProjectProgress {
+  id: number;
+  name: string;
+  semester: string | null;
+  deadline: string | null;
+  total: number;
+  done: number;
+  doing: number;
+  todo: number;
+  overdue: number;
+  stale: number;
+  percentage: number | null;
+  label: string;
+}
+
+export interface ProgressResponse {
+  summary: {
+    total_tasks: number;
+    done_tasks: number;
+    open_tasks: number;
+    overdue_tasks: number;
+    stale_tasks: number;
+    late_members: number;
+    total_projects: number;
+    total_members: number;
+    percentage: number | null;
+    label: string;
+  };
+  members: MemberProgress[];
+  projects: ProjectProgress[];
+}
+
+export interface VaultFile {
+  id: number;
+  project_id: number | null;
+  uploaded_by: number | null;
+  title: string;
+  type: string | null;
+  drive_url: string | null;
+  repo_url: string | null;
+  project_name: string | null;
+  project_semester: string | null;
+  uploaded_by_name: string | null;
+}

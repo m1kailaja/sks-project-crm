@@ -1,0 +1,11 @@
+# Tasks
+- [x] 1. Create the Vite app, Tailwind, shadcn/ui and Worker
+- [x] 2. Create the D1 tables and add team members (R1)
+- [x] 3. Set up Cloudflare Access and check the token in the Worker (R1)
+- [x] 4. Projects API and page (R2)
+- [x] 5. Tasks API with permission checks (R3, R4)
+- [x] 6. My Tasks page (R4)
+- [x] 7. Progress bars and Team view (R5, R6)
+- [x] 8. Vault with search (R7)
+- [x] 9. Test as PM, member and outsider
+- [ ] 10. Deploy and prepare the demo (demo script, build & Wrangler dry-run ready; run `wrangler login`, create remote D1, configure Access team domain/AUD, and run `npm run deploy` with your Cloudflare account)

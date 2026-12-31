@@ -1,0 +1,241 @@
+import type {
+  MeResponse,
+  HelpRequest,
+  Member,
+  ProgressResponse,
+  ProjectSummary,
+  TaskItem,
+  TaskStatus,
+  VaultFile,
+} from "./types";
+
+const DEV_EMAIL_STORAGE_KEY = "teampulse_dev_email";
+
+export class ApiError extends Error {
+  status: number;
+  email?: string;
+
+  constructor(message: string, status: number, email?: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.email = email;
+  }
+}
+
+export function getStoredDevEmail(): string | null {
+  try {
+    return window.localStorage.getItem(DEV_EMAIL_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredDevEmail(email: string | null): void {
+  try {
+    if (email) {
+      window.localStorage.setItem(DEV_EMAIL_STORAGE_KEY, email);
+    } else {
+      window.localStorage.removeItem(DEV_EMAIL_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage failures
+  }
+}
+
+async function apiFetch<T>(
+  path: string,
+  options: RequestInit = {}
+): Promise<T> {
+  const headers = new Headers(options.headers);
+  if (options.body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  const devEmail = getStoredDevEmail();
+  if (devEmail && !headers.has("X-Dev-Email")) {
+    headers.set("X-Dev-Email", devEmail);
+  }
+
+  const res = await fetch(path, {
+    ...options,
+    headers,
+    credentials: "include",
+  });
+
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    throw new ApiError(
+      typeof data.error === "string"
+        ? data.error
+        : `Request failed with status ${res.status}`,
+      res.status,
+      typeof data.email === "string" ? data.email : undefined
+    );
+  }
+
+  return data as T;
+}
+
+export const api = {
+  getSetupStatus: () => apiFetch<{ needsSetup: boolean }>("/api/setup/status"),
+  setupWorkspace: (payload: {
+    workspace_name: string;
+    name: string;
+    username: string;
+    password: string;
+    initial_members: Array<{ name: string; username: string }>;
+  }) =>
+    apiFetch<{
+      created: boolean;
+      workspace_id: number;
+      invites: Array<{ name: string; username: string; invite_code: string; expires_at: string }>;
+    }>("/api/setup", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  login: (payload: { username: string; password: string }) =>
+    apiFetch<{ signedIn: boolean }>("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  logout: () =>
+    apiFetch<{ signedOut: boolean }>("/api/auth/logout", { method: "POST" }),
+  registerInvite: (payload: { invite_code: string; password: string }) =>
+    apiFetch<{ registered: boolean }>("/api/auth/register", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  resetPassword: (payload: { reset_code: string; password: string }) =>
+    apiFetch<{ passwordChanged: boolean }>("/api/auth/password-reset", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  createInvite: (payload: { name: string; username: string; role: "pm" | "member" }) =>
+    apiFetch<{ invite_code: string; expires_at: string }>("/api/invites", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  createPasswordReset: (memberId: number) =>
+    apiFetch<{ reset_code: string; username: string; expires_at: string }>(
+      `/api/members/${memberId}/password-reset`,
+      { method: "POST" }
+    ),
+  getMe: () => apiFetch<MeResponse>("/api/me"),
+  getMembers: () => apiFetch<{ members: Member[] }>("/api/members"),
+  updateMemberRole: (memberId: number, role: "pm" | "member") =>
+    apiFetch<{ member: Member }>(`/api/members/${memberId}/role`, {
+      method: "PATCH",
+      body: JSON.stringify({ role }),
+    }),
+  getProjects: () => apiFetch<{ projects: ProjectSummary[] }>("/api/projects"),
+  createProject: (payload: {
+    name: string;
+    semester?: string | null;
+    deadline?: string | null;
+  }) =>
+    apiFetch<{ project: { id: number; name: string; semester: string | null; deadline: string | null } }>(
+      "/api/projects",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
+  deleteProject: (id: number) =>
+    apiFetch<{ deleted: boolean; id: number }>(`/api/projects/${id}`, {
+      method: "DELETE",
+    }),
+  getTasks: (params?: {
+    project_id?: number;
+    assignee_id?: number;
+    status?: TaskStatus;
+    mine?: boolean;
+    overdue?: boolean;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.project_id) query.set("project_id", String(params.project_id));
+    if (params?.assignee_id) query.set("assignee_id", String(params.assignee_id));
+    if (params?.status) query.set("status", params.status);
+    if (params?.mine) query.set("mine", "true");
+    if (params?.overdue) query.set("overdue", "true");
+    const suffix = query.toString() ? `?${query.toString()}` : "";
+    return apiFetch<{ tasks: TaskItem[] }>(`/api/tasks${suffix}`);
+  },
+  createTask: (payload: {
+    project_id: number;
+    assignee_ids: number[];
+    title: string;
+    due_date?: string | null;
+    proof_url?: string | null;
+  }) =>
+    apiFetch<{ task: TaskItem }>("/api/tasks", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateTask: (
+    id: number,
+    payload: {
+      status?: TaskStatus;
+      proof_url?: string | null;
+      title?: string;
+      due_date?: string | null;
+      assignee_id?: number;
+      assignee_ids?: number[];
+    }
+  ) =>
+    apiFetch<{ task: TaskItem }>(`/api/tasks/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteTask: (id: number) =>
+    apiFetch<{ deleted: boolean; id: number }>(`/api/tasks/${id}`, {
+      method: "DELETE",
+    }),
+  getProgress: () => apiFetch<ProgressResponse>("/api/progress"),
+  getHelpRequests: () => apiFetch<{ requests: HelpRequest[] }>("/api/help-requests"),
+  createHelpRequest: (payload: {
+    recipient_id: number;
+    task_id?: number | null;
+    message: string;
+  }) =>
+    apiFetch<{ created: boolean; id: number }>("/api/help-requests", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  replyToHelpRequest: (id: number, message: string) =>
+    apiFetch<{ sent: boolean }>(`/api/help-requests/${id}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ message }),
+    }),
+  resolveHelpRequest: (id: number) =>
+    apiFetch<{ resolved: boolean }>(`/api/help-requests/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ status: "resolved" }),
+    }),
+  getFiles: (params?: { q?: string; project_id?: string; type?: string }) => {
+    const query = new URLSearchParams();
+    if (params?.q?.trim()) query.set("q", params.q.trim());
+    if (params?.project_id && params.project_id !== "all") {
+      query.set("project_id", params.project_id);
+    }
+    if (params?.type && params.type !== "all") {
+      query.set("type", params.type);
+    }
+    const suffix = query.toString() ? `?${query.toString()}` : "";
+    return apiFetch<{ files: VaultFile[] }>(`/api/files${suffix}`);
+  },
+  createFile: (payload: {
+    project_id?: number | null;
+    title: string;
+    type?: string | null;
+    drive_url?: string | null;
+    repo_url?: string | null;
+  }) =>
+    apiFetch<{ file: VaultFile }>("/api/files", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteFile: (id: number) =>
+    apiFetch<{ deleted: boolean; id: number }>(`/api/files/${id}`, {
+      method: "DELETE",
+    }),
+};

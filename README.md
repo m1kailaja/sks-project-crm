@@ -1,0 +1,163 @@
+# SKS Project
+
+### A shared workspace for projects, assignments, and team progress
+
+SKS Project helps a small team organize work in one place. PMs can create projects and assign a task to one or more teammates; members can update shared task status, request help privately, and track their own work.
+
+**Built with** React 19 · TypeScript · Vite · Tailwind CSS 4 · Hono · Cloudflare Workers · Cloudflare D1
+
+---
+
+## What you can do
+
+| Area | Includes |
+|---|---|
+| **Projects** | Track project deadlines, task totals, and completion. |
+| **Shared tasks** | Assign a task to multiple people while keeping one shared status. |
+| **Team dashboard** | See personal assignments, team workload, overdue tasks, and project progress. |
+| **Private help** | Start a task-linked conversation with a teammate or PM; only participants can read it. |
+| **Team accounts** | Sign in with usernames, invite teammates, issue password resets, and promote or demote members. |
+| **Project Vault** | Save, search, and organize Drive and Git links. |
+
+### Roles
+
+| Permission | PM | Member |
+|---|:---:|:---:|
+| Create projects and assign tasks | Yes | — |
+| Update tasks assigned to them | Yes | Yes |
+| Reopen completed tasks | Yes | — |
+| View team progress | Yes | Yes |
+| Promote or demote teammates | Yes | — |
+| Create help requests | Yes | Yes |
+| Read or reply to a help thread | Participants only | Participants only |
+| Add and search Vault links | Yes | Yes |
+| Delete Vault links | Yes | — |
+
+The workspace always keeps at least one PM.
+
+---
+
+## Run locally
+
+### Requirements
+
+- Node.js and npm
+- Wrangler (installed with the project dependencies)
+
+### 1. Install packages
+
+```bash
+npm install
+```
+
+### 2. Prepare the local database
+
+```bash
+npm run db:migrate:local
+npm run db:seed:local
+```
+
+The seed command adds sample data to the default local workspace. First-run password setup creates a separate SKS Project workspace.
+
+### 3. Start the app
+
+Open two terminals from the project directory.
+
+**Terminal 1 — API**
+
+```bash
+npm run dev:worker
+```
+
+**Terminal 2 — web app**
+
+```bash
+npm run dev
+```
+
+Open <http://localhost:5173>.
+
+### 4. Set up your team
+
+The setup screen starts with:
+
+- **Miki** — PM (`miki`)
+- **Rio** — Member (`rio`)
+- **Rully** — Member (`rully`)
+- **Farrel** — Member (`farrel`)
+- **Futtuh** — Member (`futtuh`)
+
+Choose Miki's password in the app. Setup creates a private, one-time invite link for each teammate; share each link with its intended recipient. Teammates choose their own passwords when they accept. Passwords must be at least 12 characters.
+
+Invite links expire after 7 days. PM-issued password reset links expire after 1 hour and should also be shared privately. The app does not send email.
+
+---
+
+## Development commands
+
+| Command | Purpose |
+|---|---|
+| `npm run dev` | Start the Vite frontend. |
+| `npm run dev:worker` | Start the local Cloudflare Worker API. |
+| `npm run typecheck` | Type-check the frontend and Worker. |
+| `npm test` | Run API, authentication, and permission tests. |
+| `npm run test:watch` | Run tests in watch mode. |
+| `npm run build` | Create the production frontend build. |
+| `npm run db:migrate:local` | Apply D1 migrations locally. |
+| `npm run db:seed:local` | Load sample data locally. |
+
+### Optional local API test identity
+
+For local API testing only, copy `.dev.vars.example` to `.dev.vars`. The development identity mode requires an explicit `X-Dev-Email` request header and is ignored on non-localhost requests. Do not enable the development bypass in production.
+
+---
+
+## Production deployment
+
+This project uses Cloudflare Workers and D1. Before deployment:
+
+1. Authenticate Wrangler:
+   ```bash
+   npx wrangler login
+   ```
+2. Create a D1 database and put its ID in `wrangler.toml`:
+   ```bash
+   npx wrangler d1 create team-dashboard-db
+   ```
+3. Apply the schema to the remote database:
+   ```bash
+   npm run db:migrate:remote
+   ```
+4. Configure production secrets and verify the sign-in routes are reachable. Do not enable `DEV_AUTH_BYPASS` in production.
+5. Build and deploy:
+   ```bash
+   npm run deploy
+   ```
+
+Do **not** run `npm run db:seed:remote` for a real team workspace.
+
+> **Before making the app public:** workspace creation is self-service and the initial setup route is public. Add an appropriate bootstrap or access-control gate before using this deployment for sensitive team data. Password recovery links are manually shared by a PM.
+
+---
+
+## Project structure
+
+```text
+src/
+  components/   Shared UI and dialogs
+  lib/          API client, types, and utilities
+  pages/        Dashboard, tasks, projects, team, help, and Vault views
+worker/         Hono API and authentication
+migrations/     D1 schema migrations
+db/             Local sample data
+tests/          API and permission tests
+```
+
+## Security notes
+
+- Passwords are stored as salted PBKDF2-SHA-256 hashes.
+- Session tokens are random, stored hashed, and sent in HttpOnly cookies.
+- Invite and reset codes are one-time, expiring links; share them privately.
+- API routes enforce workspace boundaries and role checks in the Worker.
+- Help-request access is limited to the requester and recipient.
+- The development auth bypass must remain off in production.

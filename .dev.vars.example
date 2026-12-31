@@ -1,0 +1,5 @@
+# Copy to .dev.vars for local API testing ONLY (gitignored).
+# Normal app sign-in uses passwords; production must never enable DEV_AUTH_BYPASS.
+DEV_AUTH_BYPASS=true
+ACCESS_TEAM_DOMAIN=
+ACCESS_AUD=

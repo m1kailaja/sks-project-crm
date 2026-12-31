@@ -1,0 +1,22 @@
+name = "team-dashboard-vault"
+main = "worker/index.ts"
+compatibility_date = "2025-05-20"
+compatibility_flags = ["nodejs_compat"]
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "team-dashboard-db"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+[vars]
+# Set these in Cloudflare dashboard or wrangler.toml before deploying to production.
+# Never put DEV_AUTH_BYPASS = "true" in production!
+ACCESS_TEAM_DOMAIN = ""
+ACCESS_AUD = ""
