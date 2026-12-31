@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { CalendarDays, ChevronLeft, ChevronRight } from "lucide-react";
+import { CalendarDays, ChevronLeft, ChevronRight, Clock3 } from "lucide-react";
+import { ClassScheduleDialog } from "@/components/ClassScheduleDialog";
 import {
   E_IN,
   E_OUT,
@@ -12,10 +13,11 @@ import {
   ViewHead,
   cardV,
 } from "@/components/fernly/primitives";
-import type { Member, ProjectSummary, TaskItem } from "@/lib/types";
+import type { ClassSchedule, Member, ProjectSummary, TaskItem } from "@/lib/types";
+import { expandClassSchedules, jakartaDateTime } from "@/lib/class-schedules";
 import { useLanguage } from "@/lib/i18n";
 
-type EventKind = "deadline" | "task" | "doing" | "done";
+type EventKind = "deadline" | "task" | "doing" | "done" | "class";
 
 interface CalEntry {
   id: string;
@@ -23,13 +25,15 @@ interface CalEntry {
   title: string;
   subtitle: string;
   kind: EventKind;
+  time?: string;
   people: Array<{ id: number; name: string }>;
-  target: "projects" | "my-tasks";
+  target: "projects" | "my-tasks" | "calendar";
 }
 
 const KIND_LABELS: Record<EventKind, string> = {
   deadline: "Project deadline",
   task: "Task due",
+  class: "Class session",
   doing: "In progress",
   done: "Completed",
 };
@@ -50,13 +54,21 @@ export function CalendarPage({
   projects,
   tasks,
   members,
+  me,
+  classSchedules,
+  onRefresh,
+  initialDate,
   onNavigate,
 }: {
   q: string;
   projects: ProjectSummary[];
   tasks: TaskItem[];
   members: Member[];
-  onNavigate: (tab: "projects" | "my-tasks") => void;
+  me: Member;
+  classSchedules: ClassSchedule[];
+  onRefresh: () => Promise<void>;
+  initialDate?: string;
+  onNavigate: (tab: "projects" | "my-tasks" | "calendar") => void;
 }) {
   const { language, t } = useLanguage();
   const locale = language === "id" ? "id-ID" : "en-US";
@@ -91,16 +103,28 @@ export function CalendarPage({
     () => new Intl.DateTimeFormat(locale, { month: "short" }),
     [locale]
   );
-  const todayIso = useMemo(() => iso(new Date()), []);
+  const todayIso = useMemo(() => jakartaDateTime().date, []);
+  const startingDate = initialDate ?? todayIso;
   const [month, setMonth] = useState(() => {
-    const d = new Date();
+    const d = parseIso(startingDate);
     return new Date(d.getFullYear(), d.getMonth(), 1, 12);
   });
   const [dir, setDir] = useState(1);
-  const [sel, setSel] = useState(todayIso);
+  const [sel, setSel] = useState(startingDate);
   const [focusSel, setFocusSel] = useState(false);
   const gridRef = useRef<HTMLDivElement | null>(null);
   const needle = q.trim().toLowerCase();
+  const monthStart = new Date(month.getFullYear(), month.getMonth(), 1, 12);
+  const lead = (monthStart.getDay() - weekStart + 7) % 7;
+  const dim = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
+  const total = Math.ceil((lead + dim) / 7) * 7;
+  const cells = Array.from(
+    { length: total },
+    (_, i) => new Date(month.getFullYear(), month.getMonth(), 1 - lead + i, 12)
+  );
+  const mKey = `${month.getFullYear()}-${month.getMonth()}`;
+  const visibleStart = iso(cells[0]);
+  const visibleEnd = iso(cells[cells.length - 1]);
 
   const entries = useMemo<CalEntry[]>(() => {
     const list: CalEntry[] = [];
@@ -134,28 +158,35 @@ export function CalendarPage({
         target: "my-tasks",
       });
     }
-    return list;
-  }, [projects, tasks, members]);
+    for (const occurrence of expandClassSchedules(classSchedules, visibleStart, visibleEnd)) {
+      list.push({
+        id: `c-${occurrence.id}-${occurrence.occurrence_date}`,
+        date: occurrence.occurrence_date,
+        title: occurrence.matkul,
+        subtitle: "Class session",
+        kind: "class",
+        time: occurrence.start_time,
+        people: [],
+        target: "calendar",
+      });
+    }
+    return list.sort((a, b) =>
+      a.date.localeCompare(b.date)
+      || (a.time ?? "99:99").localeCompare(b.time ?? "99:99")
+      || a.title.localeCompare(b.title)
+    );
+  }, [projects, tasks, members, classSchedules, visibleStart, visibleEnd]);
 
   const byDay = useMemo(() => {
     const map: Record<string, CalEntry[]> = {};
     for (const e of entries) {
-      if (needle && !`${e.title} ${e.subtitle}`.toLowerCase().includes(needle)) {
+      if (needle && !`${e.title} ${e.subtitle} ${e.time ?? ""}`.toLowerCase().includes(needle)) {
         continue;
       }
       (map[e.date] ??= []).push(e);
     }
     return map;
   }, [entries, needle]);
-
-  const lead = (month.getDay() - weekStart + 7) % 7;
-  const dim = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
-  const total = Math.ceil((lead + dim) / 7) * 7;
-  const cells = Array.from(
-    { length: total },
-    (_, i) => new Date(month.getFullYear(), month.getMonth(), 1 - lead + i, 12)
-  );
-  const mKey = `${month.getFullYear()}-${month.getMonth()}`;
 
   const goto = (k: string) => {
     const d = parseIso(k);
@@ -209,9 +240,12 @@ export function CalendarPage({
       (e) =>
         e.date >= todayIso &&
         e.kind !== "done" &&
-        (!needle || `${e.title} ${e.subtitle}`.toLowerCase().includes(needle))
+        (!needle || `${e.title} ${e.subtitle} ${e.time ?? ""}`.toLowerCase().includes(needle))
     )
-    .sort((a, b) => a.date.localeCompare(b.date))
+    .sort((a, b) =>
+      a.date.localeCompare(b.date)
+      || (a.time ?? "99:99").localeCompare(b.time ?? "99:99")
+    )
     .slice(0, 6);
 
   const dow = Array.from({ length: 7 }, (_, i) =>
@@ -222,9 +256,24 @@ export function CalendarPage({
     <>
       <ViewHead
         title={t("Calendar")}
-        sub={t("Project deadlines and task due dates across the team.")}
+        sub={t("Project deadlines, task due dates, and weekly class schedules.")}
         id="fy-h-calendar"
       >
+        {me.role === "pm" ? (
+          <ClassScheduleDialog
+            schedules={classSchedules}
+            onChanged={onRefresh}
+            trigger={
+              <button
+                type="button"
+                className="fy-focus inline-flex h-11 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-full px-5 text-[14px] font-medium transition-[background-color,box-shadow,color] duration-200 sm:h-12 sm:px-6 sm:text-[15px] fy-primary"
+              >
+                <Clock3 className="h-5 w-5" />
+                {t("Add class schedule")}
+              </button>
+            }
+          />
+        ) : null}
         <Magnetic className="fy-ghost" onClick={() => goto(todayIso)}>
           <CalendarDays className="h-5 w-5" />
           {t("Today")}
@@ -402,6 +451,15 @@ export function CalendarPage({
                       animate={{ opacity: 1, x: 0 }}
                       transition={{ duration: 0.35, ease: E_OUT, delay: 0.04 + i * 0.04 }}
                     >
+                      {e.kind === "class" ? (
+                        <div className={`fy-agenda flex w-full flex-col gap-1 rounded-[14px] bg-muted p-3 fy-k-${e.kind}`}>
+                          <span className="text-[14.5px] font-semibold leading-[1.3]">{e.title}</span>
+                          <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--c)]">
+                            <Clock3 className="size-3.5" />
+                            {e.time} WIB · {t("Class session")}
+                          </span>
+                        </div>
+                      ) : (
                       <button
                         type="button"
                         onClick={() => onNavigate(e.target)}
@@ -420,6 +478,7 @@ export function CalendarPage({
                           </span>
                         )}
                       </button>
+                      )}
                     </motion.li>
                   ))}
                 </ol>
@@ -463,7 +522,8 @@ export function CalendarPage({
                         <Highlight text={e.title} q={q} />
                       </span>
                       <span className="block text-xs text-muted-foreground">
-                        {t(KIND_LABELS[e.kind])} · {t(e.subtitle)}
+                        {t(KIND_LABELS[e.kind])} ·{" "}
+                        {e.time ? `${e.time} WIB` : t(e.subtitle)}
                       </span>
                     </span>
                   </button>

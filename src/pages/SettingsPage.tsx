@@ -1,6 +1,6 @@
 import { useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { Check, LogOut, Moon, Palette, Shield, Sun, UserRound, type LucideIcon } from "lucide-react";
+import { Bell, Check, LogOut, Moon, Palette, Shield, Sun, UserRound, type LucideIcon } from "lucide-react";
 import {
   ACCENTS,
   E_IN,
@@ -12,12 +12,15 @@ import {
 } from "@/components/fernly/primitives";
 import { useLanguage, type Language } from "@/lib/i18n";
 import type { Member } from "@/lib/types";
+import { api } from "@/lib/api";
+import { NotificationSettings } from "@/components/NotificationSettings";
 
 type Theme = "light" | "dark";
-type SetTab = "look" | "profile";
+type SetTab = "look" | "notifications" | "profile";
 
 const SET_TABS: { id: SetTab; label: string; icon: LucideIcon }[] = [
   { id: "look", label: "Appearance", icon: Palette },
+  { id: "notifications", label: "Notifications", icon: Bell },
   { id: "profile", label: "Account", icon: UserRound },
 ];
 
@@ -147,6 +150,19 @@ export function SettingsPage({
   const [tab, setTab] = useState<SetTab>("look");
   const uid = useId();
   const { language, setLanguage, t } = useLanguage();
+  const [languageError, setLanguageError] = useState<string | null>(null);
+
+  async function changeLanguage(next: Language) {
+    const previous = language;
+    setLanguageError(null);
+    setLanguage(next);
+    try {
+      await api.updateLanguagePreference(next);
+    } catch (reason) {
+      setLanguage(previous);
+      setLanguageError(reason instanceof Error ? reason.message : t("Could not save your language preference."));
+    }
+  }
 
   return (
     <>
@@ -158,7 +174,7 @@ export function SettingsPage({
 
       <div className="fy-set">
         <FernlyCard className="!p-2 sm:!p-2.5 md:self-start" label={t("Settings sections")}>
-          <div role="tablist" aria-label={t("Settings sections")} className="grid grid-cols-2 gap-1 md:flex md:flex-col">
+          <div role="tablist" aria-label={t("Settings sections")} className="grid grid-cols-3 gap-1 md:flex md:flex-col">
             {SET_TABS.map((tabItem) => {
               const on = tabItem.id === tab;
               const Icon = tabItem.icon;
@@ -229,13 +245,16 @@ export function SettingsPage({
                   <Radios<Language>
                     label={t("Language")}
                     value={language}
-                    onChange={setLanguage}
+                    onChange={(next) => void changeLanguage(next)}
                     options={[
                       { id: "id", label: "Bahasa Indonesia" },
                       { id: "en", label: "English" },
                     ]}
                   />
+                  {languageError ? <p role="alert" className="text-sm text-[var(--fy-rose)]">{languageError}</p> : null}
                 </div>
+              ) : tab === "notifications" ? (
+                <NotificationSettings />
               ) : (
                 <div className="space-y-6">
                   <div className="flex items-center gap-4">

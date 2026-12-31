@@ -161,7 +161,7 @@ export const requireTeamMember: MiddlewareHandler<{
   }
 
   const member = await env.DB.prepare(
-    "SELECT id, name, email, username, role, workspace_id FROM members WHERE LOWER(email) = LOWER(?) AND is_active = 1"
+    "SELECT id, name, email, username, role, workspace_id, preferred_language FROM members WHERE LOWER(email) = LOWER(?) AND is_active = 1"
   )
     .bind(email)
     .first<Member>();

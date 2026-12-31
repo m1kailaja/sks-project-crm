@@ -56,12 +56,14 @@ import {
 } from "@/components/ui/select";
 import { api, ApiError, setStoredDevEmail } from "@/lib/api";
 import type {
+  ClassSchedule,
   Member,
   ProgressResponse,
   ProjectSummary,
   TaskItem,
   TaskStatus,
 } from "@/lib/types";
+import { isClassScheduledOn, jakartaDateTime } from "@/lib/class-schedules";
 import { CalendarPage } from "@/pages/CalendarPage";
 import { useLanguage } from "@/lib/i18n";
 import { HelpPage } from "@/pages/HelpPage";
@@ -612,8 +614,19 @@ function AlertTray({
 /* -------------------------------------------------------------------- App */
 
 export function App() {
-  const { t } = useLanguage();
-  const [activeTab, setActiveTab] = useState<AppTab>("overview");
+  const { t, language, setLanguage } = useLanguage();
+  const [activeTab, setActiveTab] = useState<AppTab>(() => {
+    const tab = new URLSearchParams(window.location.search).get("tab");
+    return tab === "calendar" || tab === "my-tasks" ? tab : "overview";
+  });
+  const [notificationDate] = useState(() => {
+    const date = new URLSearchParams(window.location.search).get("date");
+    if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return undefined;
+    const parsedDate = new Date(`${date}T00:00:00.000Z`);
+    return Number.isNaN(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== date
+      ? undefined
+      : date;
+  });
   const [publicPage, setPublicPage] = useState<"landing" | "login" | "setup">(
     () =>
       window.location.pathname === "/login"
@@ -659,6 +672,7 @@ export function App() {
   const [members, setMembers] = useState<Member[]>([]);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
+  const [classSchedules, setClassSchedules] = useState<ClassSchedule[]>([]);
   const [progress, setProgress] = useState<ProgressResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [needsSetup, setNeedsSetup] = useState(false);
@@ -673,6 +687,10 @@ export function App() {
 
   const boardRef = useRef<HTMLElement | null>(null);
   const bellRef = useRef<HTMLButtonElement | null>(null);
+  const reviewSnapshot = useRef<Map<number, TaskItem["review_status"]>>(new Map());
+  const hasReviewSnapshot = useRef(false);
+  const pollFailed = useRef(false);
+  const classSchedulePollFailed = useRef(false);
 
   const say = useCallback((msg: string) => setToast({ id: Date.now(), msg }), []);
 
@@ -731,6 +749,14 @@ export function App() {
     try {
       const meRes = await api.getMe();
       setMe(meRes.member);
+      if (meRes.member.preferred_language) {
+        setLanguage(meRes.member.preferred_language);
+      } else {
+        void api.updateLanguagePreference(language).catch((error: unknown) => {
+          console.error("Could not save the initial language preference", error);
+          say(t("Could not save your language preference."));
+        });
+      }
       setAuthMode(meRes.authMode);
       setWorkspaceName(meRes.workspace_name ?? "");
       setNeedsSetup(false);
@@ -738,17 +764,19 @@ export function App() {
         setDevMembers(meRes.devMembers);
       }
 
-      const [membersRes, projectsRes, tasksRes, progressRes] = await Promise.all([
+      const [membersRes, projectsRes, tasksRes, progressRes, classSchedulesRes] = await Promise.all([
         api.getMembers(),
         api.getProjects(),
         api.getTasks(),
         api.getProgress(),
+        api.getClassSchedules(),
       ]);
 
       setMembers(membersRes.members);
       setProjects(projectsRes.projects);
       setTasks(tasksRes.tasks);
       setProgress(progressRes);
+      setClassSchedules(classSchedulesRes.schedules);
     } catch (err) {
       if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
         setAuthError({
@@ -768,11 +796,136 @@ export function App() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [language, say, setLanguage, t]);
 
   useEffect(() => {
     void loadWorkspace();
   }, [loadWorkspace]);
+
+  useEffect(() => {
+    if (!me) {
+      reviewSnapshot.current.clear();
+      hasReviewSnapshot.current = false;
+      return;
+    }
+
+    const next = new Map<number, TaskItem["review_status"]>();
+    for (const task of tasks) {
+      const previousStatus = reviewSnapshot.current.get(task.id);
+      if (
+        hasReviewSnapshot.current &&
+        task.assignee_ids.includes(me.id) &&
+        previousStatus === "pending" &&
+        (task.review_status === "approved" || task.review_status === "rejected")
+      ) {
+        say(task.review_status === "approved"
+          ? t('PM approved "{title}".', { title: task.title })
+          : t('PM requested changes for "{title}".', { title: task.title }));
+      }
+      next.set(task.id, task.review_status);
+    }
+    reviewSnapshot.current = next;
+    hasReviewSnapshot.current = true;
+  }, [me, say, t, tasks]);
+
+  useEffect(() => {
+    if (!me) return;
+    const intervalId = window.setInterval(() => {
+      void api.getTasks().then((response) => {
+        setTasks(response.tasks);
+        pollFailed.current = false;
+      }).catch((error: unknown) => {
+        if (!pollFailed.current) {
+          console.error("Task notification polling failed", error);
+          say(t("Could not check for task updates."));
+        }
+        pollFailed.current = true;
+      });
+    }, 45_000);
+    return () => window.clearInterval(intervalId);
+  }, [me?.id, say, t]);
+
+  useEffect(() => {
+    if (!me) return;
+    const intervalId = window.setInterval(() => {
+      void api.getClassSchedules().then((response) => {
+        setClassSchedules(response.schedules);
+        classSchedulePollFailed.current = false;
+      }).catch((error: unknown) => {
+        if (!classSchedulePollFailed.current) {
+          console.error("Class schedule polling failed", error);
+          say(t("Could not check for class schedule updates."));
+        }
+        classSchedulePollFailed.current = true;
+      });
+    }, 60_000);
+    return () => window.clearInterval(intervalId);
+  }, [me?.id, say, t]);
+
+  useEffect(() => {
+    if (!me) return;
+    const memberId = me.id;
+
+    function checkAttendanceReminders() {
+      const current = jakartaDateTime();
+      const currentMinute = current.time.split(":").reduce(
+        (total, part) => total * 60 + Number(part),
+        0
+      );
+      const yesterday = new Date(`${current.date}T00:00:00.000Z`);
+      yesterday.setUTCDate(yesterday.getUTCDate() - 1);
+      const previousDate = yesterday.toISOString().slice(0, 10);
+
+      for (const schedule of classSchedules) {
+        const [hour, minute] = schedule.start_time.split(":").map(Number);
+        const startsAt = hour * 60 + minute;
+        const reminderAt = (startsAt + 30) % (24 * 60);
+        if (reminderAt !== currentMinute) continue;
+
+        const occurrenceDate = startsAt + 30 >= 24 * 60 ? previousDate : current.date;
+        if (!isClassScheduledOn(schedule, occurrenceDate)) continue;
+
+        const key = `sks_class_reminder_${memberId}_${schedule.id}_${occurrenceDate}`;
+        if (readStorage<string>(key, "") === "1") continue;
+        writeStorage(key, "1");
+        say(t("Class attendance reminder for {matkul}. Remember to check in.", {
+          matkul: schedule.matkul,
+        }));
+      }
+    }
+
+    checkAttendanceReminders();
+    const intervalId = window.setInterval(checkAttendanceReminders, 30_000);
+    return () => window.clearInterval(intervalId);
+  }, [classSchedules, me, say, t]);
+
+  useEffect(() => {
+    if (!("serviceWorker" in navigator)) return;
+    function onServiceWorkerMessage(event: MessageEvent<unknown>) {
+      if (!event.data || typeof event.data !== "object") return;
+      const data = event.data as {
+        type?: unknown;
+        title?: unknown;
+        body?: unknown;
+        tag?: unknown;
+      };
+      if (data.type !== "push-notification") return;
+      if (typeof data.tag === "string") {
+        const match = /^class-attendance:(\d+):(\d{4}-\d{2}-\d{2})$/.exec(data.tag);
+        if (match && me) {
+          const key = `sks_class_reminder_${me.id}_${match[1]}_${match[2]}`;
+          if (readStorage<string>(key, "") === "1") return;
+          writeStorage(key, "1");
+        }
+      }
+      const title = typeof data.title === "string" ? data.title : "";
+      const body = typeof data.body === "string" ? data.body : "";
+      say([title, body].filter(Boolean).join(" · "));
+    }
+    navigator.serviceWorker.addEventListener("message", onServiceWorkerMessage);
+    return () =>
+      navigator.serviceWorker.removeEventListener("message", onServiceWorkerMessage);
+  }, [me, say]);
 
   useEffect(() => {
     function syncPublicPage() {
@@ -810,7 +963,7 @@ export function App() {
 
   async function handleUpdateTask(
     task: TaskItem,
-    payload: { status?: TaskStatus; proof_url?: string | null }
+    payload: { status?: TaskStatus; proof_url?: string | null; matkul?: string | null }
   ) {
     const prevMyTotal = tasks.filter((t) => me && t.assignee_ids.includes(me.id)).length;
     const prevMyDone = tasks.filter(
@@ -888,6 +1041,7 @@ export function App() {
       setStoredDevEmail(null);
       setMe(null);
       setProgress(null);
+      setClassSchedules([]);
       setAuthError(null);
       setLogoutError(null);
       setActiveTab("overview");
@@ -1181,6 +1335,7 @@ export function App() {
                       projects={projects}
                       members={members}
                       tasks={tasks}
+                      classSchedules={classSchedules}
                       elapsed={elapsed}
                       running={tracker.since !== null}
                       onTracker={handleTracker}
@@ -1209,6 +1364,10 @@ export function App() {
                       projects={projects}
                       tasks={tasks}
                       members={members}
+                      me={me}
+                      classSchedules={classSchedules}
+                      onRefresh={loadWorkspace}
+                      initialDate={notificationDate}
                       onNavigate={go}
                     />
                   )}
@@ -1275,7 +1434,7 @@ export function App() {
 
         <div
           aria-live="polite"
-          className="pointer-events-none fixed inset-x-0 bottom-[84px] z-[70] flex justify-center px-4 lg:bottom-6"
+          className="pointer-events-none fixed bottom-[84px] right-3 z-[70] flex justify-end px-1 sm:right-6 lg:bottom-6"
         >
           <AnimatePresence>
             {toast ? (
@@ -1285,7 +1444,8 @@ export function App() {
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, y: 10, transition: { duration: 0.25, ease: E_IN } }}
                 transition={{ type: "spring", bounce: 0, duration: 0.35 }}
-                className="max-w-full rounded-full bg-[var(--fy-950)] px-[18px] py-3 text-sm font-medium text-[#f1f8f3] shadow-[0_16px_40px_-14px_rgb(13_58_35/0.6)]"
+                role="status"
+                className="max-w-[calc(100vw-2rem)] rounded-2xl bg-[var(--fy-950)] px-[18px] py-3 text-sm font-medium text-[#f1f8f3] shadow-[0_16px_40px_-14px_rgb(13_58_35/0.6)]"
               >
                 {toast.msg}
               </motion.p>

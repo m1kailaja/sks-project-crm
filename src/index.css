@@ -227,10 +227,10 @@
   display: grid;
   gap: 12px;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-template-areas: "s1 s2" "s3 s4" "an an" "re re" "pr pr" "tm tm" "pg pg" "tr tr";
+  grid-template-areas: "s1 s2" "s3 s4" "an an" "re re" "td td" "pr pr" "tm tm" "pg pg" "tr tr";
 }
 .fy-grid-no-activity {
-  grid-template-areas: "s1 s2" "s3 s4" "an an" "pr pr" "tm tm" "pg pg" "tr tr";
+  grid-template-areas: "s1 s2" "s3 s4" "an an" "td td" "pr pr" "tm tm" "pg pg" "tr tr";
 }
 .fy-side {
   display: contents;
@@ -238,10 +238,10 @@
 @media (min-width: 768px) {
   .fy-grid {
     gap: 16px;
-    grid-template-areas: "s1 s2" "s3 s4" "an an" "re pr" "tm tm" "pg tr";
+    grid-template-areas: "s1 s2" "s3 s4" "an an" "re pr" "td td" "tm tm" "pg tr";
   }
   .fy-grid-no-activity {
-    grid-template-areas: "s1 s2" "s3 s4" "an pr" "tm tm" "pg tr";
+    grid-template-areas: "s1 s2" "s3 s4" "an pr" "td td" "tm tm" "pg tr";
   }
 }
 @media (min-width: 1280px) {
@@ -249,14 +249,14 @@
     grid-template-columns: repeat(12, minmax(0, 1fr));
     grid-template-areas:
       "s1 s1 s1 s2 s2 s2 s3 s3 s3 s4 s4 s4"
-      "an an an an an an re re re sd sd sd"
+      "an an an an an an re re re td td td"
       "tm tm tm tm tm pg pg pg pg sd sd sd";
     flex: 1;
   }
   .fy-grid-no-activity {
     grid-template-areas:
       "s1 s1 s1 s2 s2 s2 s3 s3 s3 s4 s4 s4"
-      "an an an an an an an an an sd sd sd"
+      "an an an an an an td td td sd sd sd"
       "tm tm tm tm tm pg pg pg pg sd sd sd";
   }
   .fy-side {
@@ -374,10 +374,12 @@
 .fy-k-task { --c: var(--fy-600); }
 .fy-k-doing { --c: #b06d0a; }
 .fy-k-done { --c: #3b5bdb; }
+.fy-k-class { --c: #8a4fc2; }
 .fy-dark .fy-k-deadline, .dark .fy-k-deadline { --c: #f39191; }
 .fy-dark .fy-k-task, .dark .fy-k-task { --c: var(--fy-400); }
 .fy-dark .fy-k-doing, .dark .fy-k-doing { --c: #f0b45a; }
 .fy-dark .fy-k-done, .dark .fy-k-done { --c: #9db3ff; }
+.fy-dark .fy-k-class, .dark .fy-k-class { --c: #c7a9ff; }
 .fy-evt {
   color: var(--c);
   background: color-mix(in srgb, var(--c) 13%, transparent);

@@ -14,6 +14,7 @@ import {
 } from "motion/react";
 import {
   AlertTriangle,
+  CheckCircle2,
   Clock,
   Ellipsis,
   ExternalLink,
@@ -22,7 +23,9 @@ import {
   Link2,
   Lock,
   Plus,
+  Send,
   Trash2,
+  XCircle,
 } from "lucide-react";
 import { CreateTaskDialog } from "@/components/CreateTaskDialog";
 import {
@@ -36,6 +39,7 @@ import {
   fileV,
 } from "@/components/fernly/primitives";
 import { Input } from "@/components/ui/input";
+import { api } from "@/lib/api";
 import { useLanguage } from "@/lib/i18n";
 import type { Member, ProjectSummary, TaskItem, TaskStatus } from "@/lib/types";
 import { formatShortDate, isSafeHttpUrl } from "@/lib/utils";
@@ -83,6 +87,7 @@ function canEditTask(task: TaskItem, me: Member): boolean {
 function canMoveToStatus(task: TaskItem, next: TaskStatus, me: Member): boolean {
   if (next === task.status) return false;
   if (!canEditTask(task, me)) return false;
+  if (next === "done" && me.role !== "pm") return false;
   if (task.status === "done" && next !== "done" && me.role !== "pm") return false;
   return true;
 }
@@ -126,8 +131,23 @@ function KanbanCardBody({
         >
           <Highlight text={task.project_name} q={q} />
         </span>
+        {task.matkul && (
+          <span className="max-w-[160px] truncate rounded-full bg-[var(--fy-soft)] px-2.5 py-[3px] text-[11px] font-semibold text-[var(--fy-text)]">
+            <Highlight text={task.matkul} q={q} />
+          </span>
+        )}
 
-        {task.is_overdue ? (
+        {task.review_status === "pending" ? (
+          <span className="inline-flex items-center gap-1 rounded-full bg-[var(--fy-amber-bg)] px-2 py-[2px] text-[11px] font-semibold text-[var(--fy-amber)]">
+            <Clock className="h-3 w-3" />
+            {t("Awaiting PM review")}
+          </span>
+        ) : task.review_status === "rejected" ? (
+          <span className="inline-flex items-center gap-1 rounded-full bg-[var(--fy-rose-bg)] px-2 py-[2px] text-[11px] font-semibold text-[var(--fy-rose)]">
+            <XCircle className="h-3 w-3" />
+            {t("Changes requested")}
+          </span>
+        ) : task.is_overdue ? (
           <span className="inline-flex items-center gap-1 rounded-full bg-[var(--fy-rose-bg)] px-2 py-[2px] text-[11px] font-semibold text-[var(--fy-rose)]">
             <AlertTriangle className="h-3 w-3" />
             {t("Overdue · {count}d late", { count: task.days_overdue })}
@@ -156,6 +176,12 @@ function KanbanCardBody({
       >
         <Highlight text={task.title} q={q} />
       </p>
+
+      {task.review_status === "rejected" && task.review_comment ? (
+        <p className="mb-3 rounded-xl bg-[var(--fy-rose-bg)] px-3 py-2 text-xs leading-relaxed text-[var(--fy-rose)]">
+          <span className="font-semibold">{t("PM feedback")}:</span> {task.review_comment}
+        </p>
+      ) : null}
 
       <div aria-hidden="true" className="h-1.5 overflow-hidden rounded-full bg-muted">
         <motion.div
@@ -233,7 +259,7 @@ export function MyTasksPage({
   members: Member[];
   onUpdateTask: (
     task: TaskItem,
-    payload: { status?: TaskStatus; proof_url?: string | null }
+    payload: { status?: TaskStatus; proof_url?: string | null; matkul?: string | null }
   ) => Promise<void>;
   onDeleteTask: (id: number) => Promise<void>;
   onRefresh: () => Promise<void>;
@@ -246,6 +272,8 @@ export function MyTasksPage({
   const [menuId, setMenuId] = useState<number | null>(null);
   const [editingProofId, setEditingProofId] = useState<number | null>(null);
   const [proofDraft, setProofDraft] = useState("");
+  const [reviewCommentTaskId, setReviewCommentTaskId] = useState<number | null>(null);
+  const [reviewComment, setReviewComment] = useState("");
   const [busyId, setBusyId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [drag, setDrag] = useState<{ id: number; w: number; dropping: boolean } | null>(null);
@@ -273,7 +301,7 @@ export function MyTasksPage({
       return false;
     }
     if (needle) {
-      const hay = `${t.title} ${t.project_name} ${t.assignee_names.join(" ")}`.toLowerCase();
+      const hay = `${t.title} ${t.project_name} ${t.matkul ?? ""} ${t.assignee_names.join(" ")}`.toLowerCase();
       if (!hay.includes(needle)) return false;
     }
     return true;
@@ -298,7 +326,9 @@ export function MyTasksPage({
   async function commitMove(task: TaskItem, next: TaskStatus) {
     setError(null);
     if (!canMoveToStatus(task, next, me)) {
-      if (task.status === "done" && me.role !== "pm") {
+      if (next === "done" && me.role !== "pm") {
+        setError(t("Only a PM can mark a task Done. Submit it for review instead."));
+      } else if (task.status === "done" && me.role !== "pm") {
         setError(t("Only a PM can reopen a Done task."));
       } else if (!canEditTask(task, me)) {
         setError(t("You can only move your own tasks."));
@@ -334,6 +364,44 @@ export function MyTasksPage({
       onToast(t("Proof link updated"));
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Could not save proof link."));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function submitForReview(task: TaskItem) {
+    setError(null);
+    setBusyId(task.id);
+    try {
+      await api.submitTaskForReview(task.id);
+      await onRefresh();
+      onToast(t("Task submitted for review"));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : t("Could not submit task for review."));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function resolveReview(
+    task: TaskItem,
+    action: "approve" | "request_changes",
+    comment?: string
+  ) {
+    setError(null);
+    if (action === "request_changes" && !comment?.trim()) {
+      setError(t("A comment is required when requesting changes."));
+      return;
+    }
+    setBusyId(task.id);
+    try {
+      await api.reviewTask(task.id, action, comment?.trim());
+      await onRefresh();
+      onToast(t(action === "approve" ? "Task approved" : "Task sent back for changes"));
+      setReviewCommentTaskId(null);
+      setReviewComment("");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : t("Could not review this task."));
     } finally {
       setBusyId(null);
     }
@@ -435,8 +503,8 @@ export function MyTasksPage({
         title={t("Tasks")}
         sub={
           isPM
-            ? t("Drag any card between stages, add proof links, or reopen completed work.")
-            : t("Drag your own tasks across stages and attach optional proof links. Only PMs can reopen Done tasks.")
+            ? t("Manage task stages, review submitted work, and reopen completed tasks.")
+            : t("Move your tasks through the board, then request PM review to finish. Add proof links if needed.")
         }
         id="fy-h-my-tasks"
       >
@@ -573,6 +641,90 @@ export function MyTasksPage({
                             }
                           />
 
+                          {editable && !isPM && task.status !== "done" && task.review_status !== "pending" && (
+                            <div className="mt-3 border-t pt-3">
+                              <button
+                                type="button"
+                                disabled={busyId === task.id}
+                                onClick={() => void submitForReview(task)}
+                                className="fy-focus inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--fy-600)]/30 bg-[var(--fy-soft)] px-3 text-xs font-semibold text-[var(--fy-text)] hover:border-[var(--fy-600)] disabled:cursor-not-allowed disabled:opacity-50"
+                              >
+                                <Send className="size-3.5" />
+                                {t("Request PM review")}
+                              </button>
+                            </div>
+                          )}
+                          {isPM && task.review_status === "pending" && (
+                            <div className="mt-3 flex flex-wrap gap-2 border-t pt-3">
+                              <button
+                                type="button"
+                                disabled={busyId === task.id}
+                                onClick={() => void resolveReview(task, "approve")}
+                                className="fy-focus inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-emerald-700/25 bg-emerald-50 px-3 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-300/25 dark:bg-emerald-950/40 dark:text-emerald-200"
+                              >
+                                <CheckCircle2 className="size-3.5" />
+                                {t("Approve completion")}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busyId === task.id}
+                                onClick={() => {
+                                  setReviewCommentTaskId(
+                                    reviewCommentTaskId === task.id ? null : task.id
+                                  );
+                                  setReviewComment("");
+                                  setError(null);
+                                }}
+                                className="fy-focus inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--fy-rose)]/35 bg-[var(--fy-rose-bg)] px-3 text-xs font-semibold text-[var(--fy-rose)] hover:border-[var(--fy-rose)] disabled:opacity-50"
+                              >
+                                <XCircle className="size-3.5" />
+                                {t("Request changes")}
+                              </button>
+                            </div>
+                          )}
+
+                          {isPM && task.review_status === "pending" && reviewCommentTaskId === task.id ? (
+                            <form
+                              className="mt-2 space-y-2 border-t pt-3"
+                              onSubmit={(event) => {
+                                event.preventDefault();
+                                void resolveReview(task, "request_changes", reviewComment);
+                              }}
+                            >
+                              <label className="sr-only" htmlFor={`review-comment-${task.id}`}>
+                                {t("Explain what must be changed")}
+                              </label>
+                              <textarea
+                                id={`review-comment-${task.id}`}
+                                required
+                                maxLength={1000}
+                                value={reviewComment}
+                                onChange={(event) => setReviewComment(event.target.value)}
+                                placeholder={t("Explain what must be changed")}
+                                className="fy-focus min-h-20 w-full resize-y rounded-xl border border-border bg-card px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground"
+                              />
+                              <div className="flex flex-wrap gap-2">
+                                <button
+                                  type="submit"
+                                  disabled={busyId === task.id || !reviewComment.trim()}
+                                  className="fy-primary h-8 cursor-pointer rounded-full px-3 text-xs font-medium disabled:opacity-50"
+                                >
+                                  {t("Send feedback")}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setReviewCommentTaskId(null);
+                                    setReviewComment("");
+                                  }}
+                                  className="fy-ghost h-8 cursor-pointer rounded-full px-3 text-xs font-medium"
+                                >
+                                  {t("Cancel")}
+                                </button>
+                              </div>
+                            </form>
+                          ) : null}
+
                           {isEditingProof && (
                             <form
                               className="mt-3 space-y-2 border-t pt-3"
@@ -624,7 +776,7 @@ export function MyTasksPage({
                               <p className="px-2.5 pb-1 pt-1.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--fy-faint)]">
                                 {t("Move to")}
                               </p>
-                              {COLUMNS.map((target) => {
+                              {COLUMNS.filter((target) => isPM || target.id !== "done").map((target) => {
                                 const isCurrent = target.id === task.status;
                                 const allowed = canMoveToStatus(task, target.id, me);
                                 return (

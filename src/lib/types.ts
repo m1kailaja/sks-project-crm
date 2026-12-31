@@ -1,5 +1,6 @@
 export type Role = "pm" | "member";
 export type TaskStatus = "todo" | "doing" | "done";
+export type TaskReviewStatus = "pending" | "rejected" | "approved";
 
 export interface Member {
   id: number;
@@ -7,6 +8,7 @@ export interface Member {
   email: string;
   username?: string | null;
   role: Role;
+  preferred_language?: "en" | "id" | null;
 }
 
 export interface MeResponse {
@@ -32,6 +34,17 @@ export interface ProjectSummary {
   file_count: number;
 }
 
+export interface ClassSchedule {
+  id: number;
+  matkul: string;
+  weekday: number;
+  start_time: string;
+  start_date: string;
+  end_date: string | null;
+  occurrence_limit: number | null;
+  updated_at: string;
+}
+
 export interface TaskItem {
   id: number;
   project_id: number;
@@ -39,8 +52,14 @@ export interface TaskItem {
   assignee_ids: number[];
   assignee_names: string[];
   title: string;
+  matkul: string | null;
   status: TaskStatus;
   proof_url: string | null;
+  review_status: TaskReviewStatus | null;
+  review_requested_at: string | null;
+  reviewed_by: number | null;
+  reviewed_at: string | null;
+  review_comment: string | null;
   due_date: string | null;
   updated_at: string;
   project_name: string;

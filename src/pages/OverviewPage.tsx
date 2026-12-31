@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowUpRight,
   CalendarDays,
+  Clock3,
   ChevronUp,
   LifeBuoy,
   Pause,
@@ -35,12 +36,14 @@ import {
 } from "@/components/fernly/primitives";
 import type {
   Member,
+  ClassSchedule,
   ProgressResponse,
   ProjectSummary,
   TaskItem,
 } from "@/lib/types";
 import { useLanguage } from "@/lib/i18n";
 import { formatShortDate } from "@/lib/utils";
+import { expandClassSchedules, jakartaDateTime } from "@/lib/class-schedules";
 
 export type AppTab =
   | "overview"
@@ -425,6 +428,7 @@ export function OverviewPage({
   projects,
   members,
   tasks,
+  classSchedules,
   elapsed,
   running,
   onTracker,
@@ -437,6 +441,7 @@ export function OverviewPage({
   projects: ProjectSummary[];
   members: Member[];
   tasks: TaskItem[];
+  classSchedules: ClassSchedule[];
   elapsed: number;
   running: boolean;
   onTracker: (action: "toggle" | "stop") => void;
@@ -447,6 +452,31 @@ export function OverviewPage({
   const isPM = me.role === "pm";
   const needle = q.trim().toLowerCase();
   const { summary } = progress;
+  const todayDate = jakartaDateTime().date;
+  const todayClasses = expandClassSchedules(classSchedules, todayDate, todayDate)
+    .filter((classItem) => !needle || classItem.matkul.toLowerCase().includes(needle));
+  const todayDeadlines = [
+    ...tasks
+      .filter((task) =>
+        task.status !== "done"
+        && task.due_date?.slice(0, 10) === todayDate
+        && (isPM || task.assignee_ids.includes(me.id))
+      )
+      .map((task) => ({
+        id: `task-${task.id}`,
+        title: task.title,
+        subtitle: task.project_name,
+        target: "my-tasks" as const,
+      })),
+    ...projects
+      .filter((project) => project.deadline?.slice(0, 10) === todayDate)
+      .map((project) => ({
+        id: `project-${project.id}`,
+        title: project.name,
+        subtitle: t("Project deadline"),
+        target: "projects" as const,
+      })),
+  ].filter((item) => !needle || `${item.title} ${item.subtitle}`.toLowerCase().includes(needle));
 
   const doneCount = tasks.filter((t) => t.status === "done").length;
   const doingCount = tasks.filter((t) => t.status === "doing").length;
@@ -642,6 +672,64 @@ export function OverviewPage({
             {urgentTask ? t("Open task board") : t("Open calendar")}
             <ArrowUpRight className="h-4 w-4" />
           </button>
+        </FernlyCard>
+
+        <FernlyCard area="td" className="flex flex-col" label={t("Today")}>
+          <FernlyCardTitle>{t("Today")}</FernlyCardTitle>
+          <div className="mt-4 grid gap-5 sm:grid-cols-2">
+            <section aria-label={t("Classes today")}>
+              <h3 className="flex items-center gap-2 text-sm font-semibold">
+                <Clock3 className="size-4 text-[var(--fy-700)]" />
+                {t("Classes today")}
+              </h3>
+              {todayClasses.length ? (
+                <ul className="mt-2 grid gap-2">
+                  {todayClasses.map((classItem) => (
+                    <li key={`${classItem.id}-${classItem.occurrence_date}`}>
+                      <button
+                        type="button"
+                        onClick={() => onNavigate("calendar")}
+                        className="fy-focus w-full rounded-xl bg-muted p-2.5 text-left transition-colors hover:bg-[var(--fy-soft)]"
+                      >
+                        <span className="block truncate text-sm font-semibold">{classItem.matkul}</span>
+                        <span className="mt-0.5 block text-xs text-muted-foreground">
+                          {classItem.start_time} WIB
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-2 text-sm text-muted-foreground">{t("No classes scheduled for today.")}</p>
+              )}
+            </section>
+            <section aria-label={t("Deadlines today")}>
+              <h3 className="flex items-center gap-2 text-sm font-semibold">
+                <CalendarDays className="size-4 text-[var(--fy-700)]" />
+                {t("Deadlines today")}
+              </h3>
+              {todayDeadlines.length ? (
+                <ul className="mt-2 grid gap-2">
+                  {todayDeadlines.map((deadline) => (
+                    <li key={deadline.id}>
+                      <button
+                        type="button"
+                        onClick={() => onNavigate(deadline.target)}
+                        className="fy-focus w-full rounded-xl bg-muted p-2.5 text-left transition-colors hover:bg-[var(--fy-soft)]"
+                      >
+                        <span className="block truncate text-sm font-semibold">{deadline.title}</span>
+                        <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+                          {deadline.subtitle}
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-2 text-sm text-muted-foreground">{t("No deadlines for today.")}</p>
+              )}
+            </section>
+          </div>
         </FernlyCard>
 
         {/* Right rail: Projects list + Focus Tracker */}

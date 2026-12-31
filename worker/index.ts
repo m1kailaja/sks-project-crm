@@ -4,6 +4,7 @@ import { cors } from "hono/cors";
 import { isLocalRequest, requirePM, requireTeamMember } from "./auth.ts";
 import type {
   AppVariables,
+  ClassScheduleRow,
   Env,
   FileRow,
   HelpRequestMessageRow,
@@ -20,15 +21,20 @@ import {
   createFileSchema,
   createProjectSchema,
   createTaskSchema,
+  classScheduleSchema,
   createHelpRequestSchema,
   helpRequestMessageSchema,
+  languagePreferenceSchema,
   parsePositiveIntId,
+  pushSubscriptionSchema,
+  taskReviewSchema,
   usernameSchema,
   updateMemberProfileSchema,
   updateFileSchema,
   updateTaskSchema,
 } from "./validation.ts";
 import { z } from "zod";
+import { buildPushPayload, type PushSubscription, type VapidKeys } from "@block65/webcrypto-web-push";
 
 export const app = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 
@@ -169,6 +175,358 @@ function enrichTaskWithAssignees(
     assignee_ids: assignees.map((assignee) => assignee.id),
     assignee_names: assignees.map((assignee) => assignee.name),
   };
+}
+
+function taskProofVaultUpsert(
+  DB: D1Database,
+  taskId: number,
+  workspaceId: number,
+  uploadedBy: number,
+  reviewRequestedAt?: string
+) {
+  const requestGate = reviewRequestedAt ? "AND t.review_requested_at = ?" : "";
+  const bindings: Array<number | string> = [uploadedBy, taskId, workspaceId];
+  if (reviewRequestedAt) bindings.push(reviewRequestedAt);
+  return DB.prepare(
+    `INSERT INTO files (
+       workspace_id, project_id, uploaded_by, title, matkul, type,
+       drive_url, repo_url, task_id
+     )
+     SELECT p.workspace_id, t.project_id, ?, t.title, t.matkul, 'Other',
+            t.proof_url, NULL, t.id
+     FROM tasks t
+     INNER JOIN projects p ON p.id = t.project_id
+     WHERE t.id = ? AND p.workspace_id = ? AND t.proof_url IS NOT NULL ${requestGate}
+     ON CONFLICT(task_id) DO UPDATE SET
+       workspace_id = excluded.workspace_id,
+       project_id = excluded.project_id,
+       uploaded_by = excluded.uploaded_by,
+       title = excluded.title,
+       matkul = excluded.matkul,
+       type = excluded.type,
+       drive_url = excluded.drive_url,
+       repo_url = excluded.repo_url`
+  ).bind(...bindings);
+}
+
+interface StoredPushSubscription {
+  id: number;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+}
+
+interface PushNotice {
+  title: string;
+  body: string;
+  url: string;
+  tag?: string;
+}
+
+function getVapidKeys(env: Env): VapidKeys | null {
+  if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY || !env.VAPID_SUBJECT) {
+    return null;
+  }
+  return {
+    subject: env.VAPID_SUBJECT,
+    publicKey: env.VAPID_PUBLIC_KEY,
+    privateKey: env.VAPID_PRIVATE_KEY,
+  };
+}
+
+async function sendPushToMember(
+  env: Env,
+  memberId: number,
+  notice: PushNotice
+): Promise<boolean> {
+  const vapid = getVapidKeys(env);
+  if (!vapid) return false;
+
+  const subscriptions = await env.DB.prepare(
+    "SELECT id, endpoint, p256dh, auth FROM push_subscriptions WHERE member_id = ?"
+  ).bind(memberId).all<StoredPushSubscription>();
+  let delivered = false;
+  let failed = false;
+
+  for (const stored of subscriptions.results) {
+    try {
+      const subscription: PushSubscription = {
+        endpoint: stored.endpoint,
+        expirationTime: null,
+        keys: { p256dh: stored.p256dh, auth: stored.auth },
+      };
+      const payload = await buildPushPayload({
+        data: JSON.stringify(notice),
+        options: { ttl: 60 * 60 },
+      }, subscription, vapid);
+      const response = await fetch(subscription.endpoint, { ...payload, redirect: "error" });
+      if (response.status === 404 || response.status === 410) {
+        await env.DB.prepare("DELETE FROM push_subscriptions WHERE id = ?").bind(stored.id).run();
+        continue;
+      }
+      if (!response.ok) {
+        failed = true;
+        console.error("Push service rejected a notification", memberId, response.status);
+        continue;
+      }
+      delivered = true;
+    } catch {
+      failed = true;
+      console.error("A push subscription could not be reached", memberId);
+    }
+  }
+  if (!delivered && failed) throw new Error("Push delivery failed for all subscriptions.");
+  return delivered;
+}
+
+function localizedReviewNotice(
+  language: "en" | "id" | null | undefined,
+  approved: boolean,
+  taskId: number,
+  taskTitle: string,
+  comment: string | null
+): PushNotice {
+  if (language === "en") {
+    return {
+      title: approved ? "Task approved" : "Changes requested",
+      body: approved
+        ? `"${taskTitle}" was approved and marked done.`
+        : `Please update "${taskTitle}". PM note: ${comment ?? ""}`,
+      url: `/?tab=my-tasks&task_id=${taskId}`,
+    };
+  }
+  return {
+    title: approved ? "Tugas disetujui" : "Perlu perbaikan",
+    body: approved
+      ? `Tugas "${taskTitle}" disetujui dan ditandai selesai.`
+      : `Mohon perbaiki tugas "${taskTitle}". Catatan PM: ${comment ?? ""}`,
+    url: `/?tab=my-tasks&task_id=${taskId}`,
+  };
+}
+
+async function sendReviewNotice(
+  env: Env,
+  taskId: number,
+  taskTitle: string,
+  reviewerId: number,
+  approved: boolean,
+  comment: string | null
+): Promise<void> {
+  const assignees = await env.DB.prepare(
+    `SELECT DISTINCT m.id, m.preferred_language
+     FROM task_assignees ta
+     INNER JOIN members m ON m.id = ta.member_id
+     WHERE ta.task_id = ? AND m.id != ? AND m.is_active = 1`
+  ).bind(taskId, reviewerId).all<{
+    id: number;
+    preferred_language: "en" | "id" | null;
+  }>();
+
+  for (const assignee of assignees.results) {
+    try {
+      await sendPushToMember(
+        env,
+        assignee.id,
+        localizedReviewNotice(assignee.preferred_language, approved, taskId, taskTitle, comment)
+      );
+    } catch (error) {
+      console.error(
+        "Task review notification failed",
+        taskId,
+        assignee.id,
+        error instanceof Error ? error.message : "Unexpected push error"
+      );
+    }
+  }
+}
+
+function jakartaDate(now: Date): string {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Jakarta",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(now);
+  const values = new Map(parts.map((part) => [part.type, part.value]));
+  return `${values.get("year")}-${values.get("month")}-${values.get("day")}`;
+}
+
+export function tomorrowJakarta(now: Date): string {
+  const today = jakartaDate(now);
+  const midnightJakarta = Date.parse(`${today}T00:00:00+07:00`);
+  return jakartaDate(new Date(midnightJakarta + 24 * 60 * 60 * 1000));
+}
+
+export async function sendDeadlineReminders(env: Env, now = new Date()): Promise<void> {
+  if (!getVapidKeys(env)) return;
+  const localHour = Number(new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Jakarta",
+    hour: "2-digit",
+    hourCycle: "h23",
+  }).format(now));
+  if (localHour !== 9) return;
+
+  const dueDate = tomorrowJakarta(now);
+  const recipients = await env.DB.prepare(
+    `SELECT DISTINCT t.id AS task_id, t.title, m.id AS member_id, m.preferred_language
+     FROM tasks t
+     INNER JOIN task_assignees ta ON ta.task_id = t.id
+     INNER JOIN members m ON m.id = ta.member_id
+     INNER JOIN push_subscriptions ps ON ps.member_id = m.id
+     WHERE t.due_date = ? AND t.status != 'done'
+       AND COALESCE(t.review_status, '') != 'pending' AND m.is_active = 1`
+  ).bind(dueDate).all<{
+    task_id: number;
+    title: string;
+    member_id: number;
+    preferred_language: "en" | "id" | null;
+  }>();
+
+  for (const recipient of recipients.results) {
+    const exists = await env.DB.prepare(
+      "SELECT 1 AS sent FROM notification_deliveries WHERE task_id = ? AND member_id = ? AND kind = 'deadline_h1' AND due_date = ?"
+    ).bind(recipient.task_id, recipient.member_id, dueDate).first<{ sent: number }>();
+    if (exists) continue;
+
+    try {
+      const notice = recipient.preferred_language === "en"
+        ? {
+            title: "Deadline tomorrow",
+            body: `"${recipient.title}" is due tomorrow. You still have time to make progress.`,
+            url: `/?tab=my-tasks&task_id=${recipient.task_id}`,
+          }
+
+        : {
+            title: "Tenggat besok",
+            body: `Tugas "${recipient.title}" jatuh tempo besok. Masih ada waktu untuk mengerjakannya.`,
+            url: `/?tab=my-tasks&task_id=${recipient.task_id}`,
+          };
+      if (await sendPushToMember(env, recipient.member_id, notice)) {
+        await env.DB.prepare(
+          "INSERT OR IGNORE INTO notification_deliveries (task_id, member_id, kind, due_date, sent_at) VALUES (?, ?, 'deadline_h1', ?, ?)"
+        ).bind(recipient.task_id, recipient.member_id, dueDate, now.toISOString()).run();
+      }
+    } catch (error) {
+      console.error(
+        "Deadline reminder failed",
+        recipient.task_id,
+        recipient.member_id,
+        error instanceof Error ? error.message : "Unexpected push error"
+      );
+    }
+  }
+}
+
+function addIsoDays(date: string, days: number): string {
+  const timestamp = Date.parse(`${date}T00:00:00.000Z`) + days * 24 * 60 * 60 * 1000;
+  return new Date(timestamp).toISOString().slice(0, 10);
+}
+
+function classScheduleOccursOn(schedule: ClassScheduleRow, date: string): boolean {
+  const start = Date.parse(`${schedule.start_date}T00:00:00.000Z`);
+  const target = Date.parse(`${date}T00:00:00.000Z`);
+  const startWeekday = new Date(start).getUTCDay();
+  const firstOffset = (schedule.weekday - startWeekday + 7) % 7;
+  const first = start + firstOffset * 24 * 60 * 60 * 1000;
+  const daysAfterFirst = (target - first) / (24 * 60 * 60 * 1000);
+  if (daysAfterFirst < 0 || daysAfterFirst % 7 !== 0) return false;
+  if (schedule.end_date && date > schedule.end_date) return false;
+  const meetingNumber = daysAfterFirst / 7 + 1;
+  return schedule.occurrence_limit === null || meetingNumber <= schedule.occurrence_limit;
+}
+
+export async function sendClassAttendanceReminders(env: Env, now = new Date()): Promise<void> {
+  if (!getVapidKeys(env)) return;
+  const parts = new Map(
+    new Intl.DateTimeFormat("en-US", {
+      timeZone: "Asia/Jakarta",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(now).map((part) => [part.type, part.value])
+  );
+  const today = `${parts.get("year")}-${parts.get("month")}-${parts.get("day")}`;
+  const currentMinute = Number(parts.get("hour")) * 60 + Number(parts.get("minute"));
+  const yesterday = addIsoDays(today, -1);
+  const schedules = await env.DB.prepare(
+    `SELECT id, workspace_id, matkul, weekday, start_time, start_date,
+            end_date, occurrence_limit, updated_at
+     FROM class_schedules
+     WHERE start_date <= ? AND (end_date IS NULL OR end_date >= ?)`
+  ).bind(today, yesterday).all<ClassScheduleRow>();
+
+  for (const schedule of schedules.results) {
+    const [hour, minute] = schedule.start_time.split(":").map(Number);
+    const startMinute = hour * 60 + minute;
+    const reminderMinute = (startMinute + 30) % (24 * 60);
+    if (reminderMinute !== currentMinute) continue;
+
+    const occurrenceDate = startMinute + 30 >= 24 * 60 ? yesterday : today;
+    if (!classScheduleOccursOn(schedule, occurrenceDate)) continue;
+
+    const recipients = await env.DB.prepare(
+      `SELECT m.id, m.preferred_language
+       FROM members m
+       INNER JOIN push_subscriptions ps ON ps.member_id = m.id
+       WHERE m.workspace_id = ? AND m.is_active = 1`
+    ).bind(schedule.workspace_id).all<{
+      id: number;
+      preferred_language: "en" | "id" | null;
+    }>();
+
+    for (const recipient of recipients.results) {
+      const alreadySent = await env.DB.prepare(
+        "SELECT 1 AS sent FROM class_notification_deliveries WHERE schedule_id = ? AND member_id = ? AND occurrence_date = ?"
+      ).bind(schedule.id, recipient.id, occurrenceDate).first<{ sent: number }>();
+      if (alreadySent) continue;
+
+      try {
+        const notice = recipient.preferred_language === "en"
+          ? {
+              title: "Class attendance reminder",
+              body: `Your ${schedule.matkul} class started 30 minutes ago. Remember to check in.`,
+              url: `/?tab=calendar&date=${occurrenceDate}`,
+              tag: `class-attendance:${schedule.id}:${occurrenceDate}`,
+            }
+          : {
+              title: "Pengingat presensi kelas",
+              body: `Kelas ${schedule.matkul} sudah dimulai 30 menit lalu. Jangan lupa presensi.`,
+              url: `/?tab=calendar&date=${occurrenceDate}`,
+              tag: `class-attendance:${schedule.id}:${occurrenceDate}`,
+            };
+        if (await sendPushToMember(env, recipient.id, notice)) {
+          await env.DB.prepare(
+            "INSERT OR IGNORE INTO class_notification_deliveries (schedule_id, member_id, occurrence_date, sent_at) VALUES (?, ?, ?, ?)"
+          ).bind(schedule.id, recipient.id, occurrenceDate, now.toISOString()).run();
+        }
+      } catch (error) {
+        console.error(
+          "Class attendance notification failed",
+          schedule.id,
+          recipient.id,
+          error instanceof Error ? error.message : "Unexpected push error"
+        );
+      }
+    }
+  }
+}
+
+async function retainNotificationExecution(
+  context: Context<{ Bindings: Env; Variables: AppVariables }>,
+  notification: Promise<void>
+): Promise<void> {
+  try {
+    context.executionCtx.waitUntil(notification);
+  } catch (error) {
+    if (error instanceof Error && error.message === "This context has no ExecutionContext") {
+      await notification;
+      return;
+    }
+    throw error;
+  }
 }
 
 const publicApi = new Hono<{ Bindings: Env; Variables: AppVariables }>();
@@ -514,7 +872,7 @@ api.get("/me", async (c) => {
   };
   if (authMode === "dev") {
     const rows = await c.env.DB.prepare(
-      "SELECT id, name, email, username, role, workspace_id FROM members WHERE workspace_id = ? AND is_active = 1 ORDER BY CASE WHEN role = 'pm' THEN 0 ELSE 1 END, name ASC"
+      "SELECT id, name, email, username, role, workspace_id, preferred_language FROM members WHERE workspace_id = ? AND is_active = 1 ORDER BY CASE WHEN role = 'pm' THEN 0 ELSE 1 END, name ASC"
     ).bind(member.workspace_id).all<Member>();
     extra.devMembers = rows.results;
   }
@@ -522,11 +880,163 @@ api.get("/me", async (c) => {
   return c.json({ member, authMode, ...extra });
 });
 
+api.patch("/preferences/language", async (c) => {
+  const parsed = languagePreferenceSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid language preference." }, 400);
+  }
+  const member = c.get("member");
+  await c.env.DB.prepare(
+    "UPDATE members SET preferred_language = ? WHERE id = ? AND workspace_id = ? AND is_active = 1"
+  ).bind(parsed.data.language, member.id, member.workspace_id).run();
+  return c.json({ language: parsed.data.language });
+});
+
+api.get("/notifications/push-settings", async (c) => {
+  const member = c.get("member");
+  const subscription = await c.env.DB.prepare(
+    "SELECT 1 AS subscribed FROM push_subscriptions WHERE member_id = ? LIMIT 1"
+  ).bind(member.id).first<{ subscribed: number }>();
+  return c.json({
+    configured: Boolean(getVapidKeys(c.env)),
+    public_key: c.env.VAPID_PUBLIC_KEY ?? null,
+    subscribed: Boolean(subscription),
+  });
+});
+
+api.post("/notifications/push-subscription", async (c) => {
+  if (!getVapidKeys(c.env)) {
+    return c.json({ error: "Push notifications are not configured on the server." }, 503);
+  }
+  const parsed = pushSubscriptionSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid push subscription." }, 400);
+  }
+  const member = c.get("member");
+  const { endpoint, keys } = parsed.data;
+  const result = await c.env.DB.prepare(
+    `INSERT INTO push_subscriptions (member_id, endpoint, p256dh, auth, updated_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(endpoint) DO UPDATE SET
+       member_id = excluded.member_id, p256dh = excluded.p256dh,
+       auth = excluded.auth, updated_at = excluded.updated_at
+     WHERE push_subscriptions.member_id = excluded.member_id`
+  ).bind(member.id, endpoint, keys.p256dh, keys.auth, new Date().toISOString()).run();
+  if (!result.meta.changes) {
+    return c.json({ error: "This push subscription belongs to another member." }, 409);
+  }
+  return c.json({ subscribed: true }, 201);
+});
+
+api.delete("/notifications/push-subscription", async (c) => {
+  const parsed = z.object({
+    endpoint: z.string().url().max(2048).refine((value) => new URL(value).protocol === "https:"),
+  }).safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid push endpoint." }, 400);
+  }
+  const member = c.get("member");
+  await c.env.DB.prepare(
+    "DELETE FROM push_subscriptions WHERE endpoint = ? AND member_id = ?"
+  ).bind(parsed.data.endpoint, member.id).run();
+  return c.json({ unsubscribed: true });
+});
+
+api.get("/class-schedules", async (c) => {
+  const member = c.get("member");
+  const schedules = await c.env.DB.prepare(
+    `SELECT id, workspace_id, matkul, weekday, start_time, start_date,
+            end_date, occurrence_limit, updated_at
+     FROM class_schedules WHERE workspace_id = ?
+     ORDER BY weekday, start_time, matkul COLLATE NOCASE`
+  ).bind(member.workspace_id).all<ClassScheduleRow>();
+  return c.json({ schedules: schedules.results });
+});
+
+api.post("/class-schedules", requirePM, async (c) => {
+  const parsed = classScheduleSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid class schedule." }, 400);
+  }
+
+  const member = c.get("member");
+  const now = new Date().toISOString();
+  const { matkul, weekday, start_time, start_date, end_date, occurrence_limit } = parsed.data;
+  const result = await c.env.DB.prepare(
+    `INSERT INTO class_schedules (
+       workspace_id, matkul, weekday, start_time, start_date,
+       end_date, occurrence_limit, created_by, created_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).bind(
+    member.workspace_id,
+    matkul,
+    weekday,
+    start_time,
+    start_date,
+    end_date,
+    occurrence_limit,
+    member.id,
+    now,
+    now
+  ).run();
+  const schedule = await c.env.DB.prepare(
+    `SELECT id, workspace_id, matkul, weekday, start_time, start_date,
+            end_date, occurrence_limit, updated_at
+     FROM class_schedules WHERE id = ? AND workspace_id = ?`
+  ).bind(Number(result.meta.last_row_id), member.workspace_id).first<ClassScheduleRow>();
+  return c.json({ schedule }, 201);
+});
+
+api.patch("/class-schedules/:id", requirePM, async (c) => {
+  const id = parsePositiveIntId(c.req.param("id"));
+  if (!id) return c.json({ error: "Invalid class schedule id." }, 400);
+  const parsed = classScheduleSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid class schedule." }, 400);
+  }
+  const member = c.get("member");
+  const { matkul, weekday, start_time, start_date, end_date, occurrence_limit } = parsed.data;
+  const result = await c.env.DB.prepare(
+    `UPDATE class_schedules
+     SET matkul = ?, weekday = ?, start_time = ?, start_date = ?,
+         end_date = ?, occurrence_limit = ?, updated_at = ?
+     WHERE id = ? AND workspace_id = ?`
+  ).bind(
+    matkul,
+    weekday,
+    start_time,
+    start_date,
+    end_date,
+    occurrence_limit,
+    new Date().toISOString(),
+    id,
+    member.workspace_id
+  ).run();
+  if (!result.meta.changes) return c.json({ error: "Class schedule not found." }, 404);
+  const schedule = await c.env.DB.prepare(
+    `SELECT id, workspace_id, matkul, weekday, start_time, start_date,
+            end_date, occurrence_limit, updated_at
+     FROM class_schedules WHERE id = ? AND workspace_id = ?`
+  ).bind(id, member.workspace_id).first<ClassScheduleRow>();
+  return c.json({ schedule });
+});
+
+api.delete("/class-schedules/:id", requirePM, async (c) => {
+  const id = parsePositiveIntId(c.req.param("id"));
+  if (!id) return c.json({ error: "Invalid class schedule id." }, 400);
+  const member = c.get("member");
+  const result = await c.env.DB.prepare(
+    "DELETE FROM class_schedules WHERE id = ? AND workspace_id = ?"
+  ).bind(id, member.workspace_id).run();
+  if (!result.meta.changes) return c.json({ error: "Class schedule not found." }, 404);
+  return c.json({ deleted: true, id });
+});
+
 // GET /api/members
 api.get("/members", async (c) => {
   const member = c.get("member");
   const rows = await c.env.DB.prepare(
-    "SELECT id, name, email, username, role, workspace_id FROM members WHERE workspace_id = ? AND is_active = 1 ORDER BY CASE WHEN role = 'pm' THEN 0 ELSE 1 END, name ASC"
+    "SELECT id, name, email, username, role, workspace_id, preferred_language FROM members WHERE workspace_id = ? AND is_active = 1 ORDER BY CASE WHEN role = 'pm' THEN 0 ELSE 1 END, name ASC"
   ).bind(member.workspace_id).all<Member>();
   return c.json({ members: rows.results });
 });
@@ -662,6 +1172,7 @@ api.delete("/members/:id", requirePM, async (c) => {
   await c.env.DB.batch([
     c.env.DB.prepare("DELETE FROM sessions WHERE member_id = ?").bind(id),
     c.env.DB.prepare("DELETE FROM password_resets WHERE member_id = ?").bind(id),
+    c.env.DB.prepare("DELETE FROM push_subscriptions WHERE member_id = ?").bind(id),
   ]);
   return c.json({ removed: true, id });
 });
@@ -809,7 +1320,7 @@ api.get("/projects", async (c) => {
   ).bind(member.workspace_id).all<Project>();
 
   const tasksRes = await c.env.DB.prepare(
-    "SELECT t.id, t.project_id, t.assignee_id, t.title, t.status, t.proof_url, t.due_date, t.updated_at FROM tasks t INNER JOIN projects p ON p.id = t.project_id WHERE p.workspace_id = ?"
+    "SELECT t.id, t.project_id, t.assignee_id, t.title, t.matkul, t.status, t.proof_url, t.review_status, t.review_requested_at, t.reviewed_by, t.reviewed_at, t.review_comment, t.due_date, t.updated_at FROM tasks t INNER JOIN projects p ON p.id = t.project_id WHERE p.workspace_id = ?"
   ).bind(member.workspace_id).all<TaskRow>();
 
   const fileCountsRes = await c.env.DB.prepare(
@@ -969,8 +1480,14 @@ api.get("/tasks", async (c) => {
       t.project_id,
       t.assignee_id,
       t.title,
+      t.matkul,
       t.status,
       t.proof_url,
+      t.review_status,
+      t.review_requested_at,
+      t.reviewed_by,
+      t.reviewed_at,
+      t.review_comment,
       t.due_date,
       t.updated_at,
       p.name AS project_name,
@@ -1021,6 +1538,7 @@ api.post("/tasks", requirePM, async (c) => {
     project_id,
     assignee_ids,
     title,
+    matkul = null,
     due_date = null,
     proof_url = null,
   } = parsed.data;
@@ -1046,9 +1564,9 @@ api.post("/tasks", requirePM, async (c) => {
 
   const nowIso = new Date().toISOString();
   const result = await c.env.DB.prepare(
-    "INSERT INTO tasks (project_id, assignee_id, title, status, proof_url, due_date, updated_at) VALUES (?, ?, ?, 'todo', ?, ?, ?)"
+    "INSERT INTO tasks (project_id, assignee_id, title, matkul, status, proof_url, due_date, updated_at) VALUES (?, ?, ?, ?, 'todo', ?, ?, ?)"
   )
-    .bind(project_id, assignee_ids[0], title, proof_url ?? null, due_date ?? null, nowIso)
+    .bind(project_id, assignee_ids[0], title, matkul ?? null, proof_url ?? null, due_date ?? null, nowIso)
     .run();
   const taskId = Number(result.meta.last_row_id);
   try {
@@ -1065,7 +1583,8 @@ api.post("/tasks", requirePM, async (c) => {
 
   const created = await c.env.DB.prepare(
     `SELECT
-      t.id, t.project_id, t.assignee_id, t.title, t.status, t.proof_url, t.due_date, t.updated_at,
+      t.id, t.project_id, t.assignee_id, t.title, t.matkul, t.status, t.proof_url,
+      t.review_status, t.review_requested_at, t.reviewed_by, t.reviewed_at, t.review_comment, t.due_date, t.updated_at,
       p.name AS project_name, p.semester AS project_semester,
       m.name AS assignee_name, m.email AS assignee_email
      FROM tasks t
@@ -1089,7 +1608,9 @@ api.patch("/tasks/:id", async (c) => {
 
   const member = c.get("member");
   const existing = await c.env.DB.prepare(
-    `SELECT t.id, t.project_id, t.assignee_id, t.title, t.status, t.proof_url, t.due_date, t.updated_at
+    `SELECT t.id, t.project_id, t.assignee_id, t.title, t.matkul, t.status, t.proof_url,
+            t.review_status, t.review_requested_at, t.reviewed_by, t.reviewed_at, t.review_comment,
+            t.due_date, t.updated_at
      FROM tasks t INNER JOIN projects p ON p.id = t.project_id
      WHERE t.id = ? AND p.workspace_id = ?`
   )
@@ -1134,14 +1655,23 @@ api.patch("/tasks/:id", async (c) => {
   if (
     !isPM &&
     (updates.title !== undefined ||
+      updates.matkul !== undefined ||
       updates.due_date !== undefined ||
-    updates.assignee_id !== undefined ||
-    updates.assignee_ids !== undefined)
+      updates.assignee_id !== undefined ||
+      updates.assignee_ids !== undefined)
   ) {
     return c.json(
-      { error: "Forbidden. Only a PM can edit task title, due date, or assignee." },
+      { error: "Forbidden. Only a PM can edit task details or assignees." },
       403
     );
+  }
+
+  if (!isPM && updates.status === "done") {
+    return c.json({ error: "Submit the task for PM review before it can be marked Done." }, 409);
+  }
+
+  if (!isPM && existing.review_status === "pending" && updates.status !== undefined) {
+    return c.json({ error: "This task is awaiting PM review." }, 409);
   }
 
   // Only PM can reopen a Done task.
@@ -1161,6 +1691,7 @@ api.patch("/tasks/:id", async (c) => {
   const nextProof =
     updates.proof_url !== undefined ? updates.proof_url : existing.proof_url;
   const nextTitle = updates.title ?? existing.title;
+  const nextMatkul = updates.matkul !== undefined ? updates.matkul : existing.matkul;
   const nextDueDate =
     updates.due_date !== undefined ? updates.due_date : existing.due_date;
   const nextAssigneeIds = updates.assignee_ids
@@ -1181,22 +1712,60 @@ api.patch("/tasks/:id", async (c) => {
   }
   const nextAssigneeId = nextAssigneeIds[0];
   const updatedAt = new Date().toISOString();
+  let nextReviewStatus = existing.review_status;
+  let nextReviewRequestedAt = existing.review_requested_at;
+  let nextReviewedBy = existing.reviewed_by;
+  let nextReviewedAt = existing.reviewed_at;
+  if (isPM && updates.status !== undefined && updates.status !== existing.status) {
+    if (updates.status === "done") {
+      nextReviewStatus = "approved";
+      nextReviewedBy = member.id;
+      nextReviewedAt = updatedAt;
+    } else {
+      nextReviewStatus = null;
+      nextReviewRequestedAt = null;
+      nextReviewedBy = null;
+      nextReviewedAt = null;
+    }
+  }
 
   const updatesBatch = [
     c.env.DB.prepare(
     `UPDATE tasks
-     SET status = ?, proof_url = ?, title = ?, due_date = ?, assignee_id = ?, updated_at = ?
+     SET status = ?, proof_url = ?, title = ?, matkul = ?, due_date = ?, assignee_id = ?,
+         review_status = ?, review_requested_at = ?, reviewed_by = ?, reviewed_at = ?, updated_at = ?
      WHERE id = ?`
     ).bind(
       nextStatus,
       nextProof ?? null,
       nextTitle,
+      nextMatkul ?? null,
       nextDueDate ?? null,
       nextAssigneeId,
+      nextReviewStatus,
+      nextReviewRequestedAt,
+      nextReviewedBy,
+      nextReviewedAt,
       updatedAt,
       id
     ),
   ];
+  const shouldSyncVaultEntry =
+    Boolean(nextProof) &&
+    (
+      existing.review_status === "pending" ||
+      existing.review_status === "approved" ||
+      (isPM && nextStatus === "done")
+    ) &&
+    (
+      updates.proof_url !== undefined ||
+      updates.title !== undefined ||
+      updates.matkul !== undefined ||
+      (isPM && nextStatus === "done")
+    );
+  if (shouldSyncVaultEntry) {
+    updatesBatch.push(taskProofVaultUpsert(c.env.DB, id, member.workspace_id, member.id));
+  }
   if (updates.assignee_ids !== undefined || updates.assignee_id !== undefined) {
     updatesBatch.push(
       c.env.DB.prepare("DELETE FROM task_assignees WHERE task_id = ?").bind(id),
@@ -1210,7 +1779,8 @@ api.patch("/tasks/:id", async (c) => {
 
   const updated = await c.env.DB.prepare(
     `SELECT
-      t.id, t.project_id, t.assignee_id, t.title, t.status, t.proof_url, t.due_date, t.updated_at,
+      t.id, t.project_id, t.assignee_id, t.title, t.matkul, t.status, t.proof_url,
+      t.review_status, t.review_requested_at, t.reviewed_by, t.reviewed_at, t.review_comment, t.due_date, t.updated_at,
       p.name AS project_name, p.semester AS project_semester,
       m.name AS assignee_name, m.email AS assignee_email
      FROM tasks t
@@ -1223,6 +1793,117 @@ api.patch("/tasks/:id", async (c) => {
 
   const assigneesByTask = await loadTaskAssignees(c.env.DB, member.workspace_id);
   return c.json({ task: updated ? enrichTaskWithAssignees(updated, assigneesByTask) : null });
+});
+
+api.post("/tasks/:id/review", async (c) => {
+  const id = parsePositiveIntId(c.req.param("id"));
+  if (!id) return c.json({ error: "Invalid task id" }, 400);
+
+  const member = c.get("member");
+  const task = await c.env.DB.prepare(
+    `SELECT t.id, t.project_id, t.assignee_id, t.title, t.matkul, t.status, t.proof_url,
+            t.review_status, t.review_requested_at, t.reviewed_by, t.reviewed_at, t.review_comment,
+            t.due_date, t.updated_at
+     FROM tasks t
+     INNER JOIN projects p ON p.id = t.project_id
+     WHERE t.id = ? AND p.workspace_id = ?`
+  )
+    .bind(id, member.workspace_id)
+    .first<TaskRow>();
+  if (!task) return c.json({ error: "Task not found" }, 404);
+
+  const parsed = taskReviewSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid review action." }, 400);
+  }
+
+  const isPM = member.role === "pm";
+  if (parsed.data.action === "submit") {
+    const assignee = await c.env.DB.prepare(
+      "SELECT 1 AS assigned FROM task_assignees WHERE task_id = ? AND member_id = ?"
+    )
+      .bind(id, member.id)
+      .first<{ assigned: number }>();
+    if (!assignee) {
+      return c.json({ error: "Only an assignee can submit this task for review." }, 403);
+    }
+    if (task.status === "done" || task.review_status === "pending") {
+      return c.json({ error: "This task cannot be submitted for review right now." }, 409);
+    }
+
+    const submittedAt = new Date().toISOString();
+    const proofUrl = parsed.data.proof_url !== undefined
+      ? parsed.data.proof_url
+      : task.proof_url;
+    const statements = [
+      c.env.DB.prepare(
+        `UPDATE tasks
+         SET status = CASE WHEN status = 'todo' THEN 'doing' ELSE status END,
+             proof_url = ?, review_status = 'pending', review_requested_at = ?,
+             reviewed_by = NULL, reviewed_at = NULL, review_comment = NULL, updated_at = ?
+         WHERE id = ? AND project_id IN (
+           SELECT id FROM projects WHERE workspace_id = ?
+         ) AND COALESCE(review_status, '') != 'pending' AND status != 'done'`
+      ).bind(proofUrl ?? null, submittedAt, submittedAt, id, member.workspace_id),
+    ];
+    if (proofUrl) {
+      statements.push(
+        taskProofVaultUpsert(c.env.DB, id, member.workspace_id, member.id, submittedAt)
+      );
+    }
+    const results = await c.env.DB.batch(statements);
+    if (!results[0]?.meta.changes) {
+      return c.json({ error: "This task was already submitted or has been completed." }, 409);
+    }
+    return c.json({ submitted: true, review_status: "pending" });
+  }
+
+  if (!isPM) {
+    return c.json({ error: "Only a PM can review task completion." }, 403);
+  }
+  if (task.review_status !== "pending") {
+    return c.json({ error: "This task is not awaiting review." }, 409);
+  }
+
+  const reviewedAt = new Date().toISOString();
+  const approved = parsed.data.action === "approve";
+  const reviewComment = parsed.data.action === "request_changes" ? parsed.data.comment : null;
+  const result = await c.env.DB.prepare(
+    `UPDATE tasks
+     SET status = ?, review_status = ?, reviewed_by = ?, reviewed_at = ?, review_comment = ?, updated_at = ?
+     WHERE id = ? AND review_status = 'pending'
+       AND project_id IN (SELECT id FROM projects WHERE workspace_id = ?)`
+  )
+    .bind(
+      approved ? "done" : "doing",
+      approved ? "approved" : "rejected",
+      member.id,
+      reviewedAt,
+      reviewComment,
+      reviewedAt,
+      id,
+      member.workspace_id
+    )
+    .run();
+  if (!result.meta.changes) {
+    return c.json({ error: "This task is no longer awaiting review." }, 409);
+  }
+  const notification = sendReviewNotice(
+    c.env,
+    task.id,
+    task.title,
+    member.id,
+    approved,
+    reviewComment
+  ).catch((error: unknown) => {
+    console.error(
+      "Task review notification failed",
+      task.id,
+      error instanceof Error ? error.message : "Unexpected push error"
+    );
+  });
+  await retainNotificationExecution(c, notification);
+  return c.json({ reviewed: true, decision: parsed.data.action });
 });
 
 // DELETE /api/tasks/:id (PM only)
@@ -1258,7 +1939,8 @@ api.get("/progress", async (c) => {
     ).bind(member.workspace_id).all<Project>(),
     c.env.DB.prepare(
       `SELECT
-        t.id, t.project_id, t.assignee_id, t.title, t.status, t.proof_url, t.due_date, t.updated_at,
+        t.id, t.project_id, t.assignee_id, t.title, t.matkul, t.status, t.proof_url,
+        t.review_status, t.review_requested_at, t.reviewed_by, t.reviewed_at, t.review_comment, t.due_date, t.updated_at,
         p.name AS project_name, p.semester AS project_semester,
         m.name AS assignee_name, m.email AS assignee_email
        FROM tasks t
@@ -1645,4 +2327,13 @@ app.get("*", async (c) => {
   return c.text("Not Found", 404);
 });
 
-export default app;
+export default {
+  fetch: app.fetch,
+  scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext) {
+    const now = new Date(controller.scheduledTime);
+    ctx.waitUntil(sendClassAttendanceReminders(env, now));
+    if (now.getUTCMinutes() % 15 === 0) {
+      ctx.waitUntil(sendDeadlineReminders(env, now));
+    }
+  },
+};

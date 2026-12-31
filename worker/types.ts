@@ -1,5 +1,6 @@
 export type Role = "pm" | "member";
 export type TaskStatus = "todo" | "doing" | "done";
+export type TaskReviewStatus = "pending" | "rejected" | "approved";
 
 export interface Member {
   id: number;
@@ -8,6 +9,7 @@ export interface Member {
   username?: string | null;
   role: Role;
   workspace_id: number;
+  preferred_language?: "en" | "id" | null;
 }
 
 export interface Project {
@@ -17,13 +19,31 @@ export interface Project {
   deadline: string | null;
 }
 
+export interface ClassScheduleRow {
+  id: number;
+  workspace_id: number;
+  matkul: string;
+  weekday: number;
+  start_time: string;
+  start_date: string;
+  end_date: string | null;
+  occurrence_limit: number | null;
+  updated_at: string;
+}
+
 export interface TaskRow {
   id: number;
   project_id: number;
   assignee_id: number;
   title: string;
+  matkul: string | null;
   status: TaskStatus;
   proof_url: string | null;
+  review_status: TaskReviewStatus | null;
+  review_requested_at: string | null;
+  reviewed_by: number | null;
+  reviewed_at: string | null;
+  review_comment?: string | null;
   due_date: string | null;
   updated_at: string;
   project_name?: string;
@@ -108,6 +128,9 @@ export interface Env {
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUD?: string;
   DEV_AUTH_BYPASS?: string;
+  VAPID_PUBLIC_KEY?: string;
+  VAPID_PRIVATE_KEY?: string;
+  VAPID_SUBJECT?: string;
 }
 
 export interface AppVariables {

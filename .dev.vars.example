@@ -3,3 +3,7 @@
 DEV_AUTH_BYPASS=true
 ACCESS_TEAM_DOMAIN=
 ACCESS_AUD=
+# Optional: add generated values to .dev.vars to test Web Push locally.
+VAPID_PUBLIC_KEY=
+VAPID_PRIVATE_KEY=
+VAPID_SUBJECT=mailto:you@example.com

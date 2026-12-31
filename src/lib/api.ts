@@ -1,10 +1,12 @@
 import type {
   MeResponse,
   HelpRequest,
+  ClassSchedule,
   Member,
   ProgressResponse,
   ProjectSummary,
   TaskItem,
+  TaskReviewStatus,
   TaskStatus,
   VaultFile,
 } from "./types";
@@ -137,6 +139,39 @@ export const api = {
       method: "DELETE",
     }),
   getProjects: () => apiFetch<{ projects: ProjectSummary[] }>("/api/projects"),
+  getClassSchedules: () =>
+    apiFetch<{ schedules: ClassSchedule[] }>("/api/class-schedules"),
+  createClassSchedule: (payload: {
+    matkul: string;
+    weekday: number;
+    start_time: string;
+    start_date: string;
+    end_date: string | null;
+    occurrence_limit: number | null;
+  }) =>
+    apiFetch<{ schedule: ClassSchedule }>("/api/class-schedules", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateClassSchedule: (
+    id: number,
+    payload: {
+      matkul: string;
+      weekday: number;
+      start_time: string;
+      start_date: string;
+      end_date: string | null;
+      occurrence_limit: number | null;
+    }
+  ) =>
+    apiFetch<{ schedule: ClassSchedule }>(`/api/class-schedules/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteClassSchedule: (id: number) =>
+    apiFetch<{ deleted: boolean; id: number }>(`/api/class-schedules/${id}`, {
+      method: "DELETE",
+    }),
   createProject: (payload: {
     name: string;
     semester?: string | null;
@@ -173,6 +208,7 @@ export const api = {
     project_id: number;
     assignee_ids: number[];
     title: string;
+    matkul?: string | null;
     due_date?: string | null;
     proof_url?: string | null;
   }) =>
@@ -186,6 +222,7 @@ export const api = {
       status?: TaskStatus;
       proof_url?: string | null;
       title?: string;
+      matkul?: string | null;
       due_date?: string | null;
       assignee_id?: number;
       assignee_ids?: number[];
@@ -194,6 +231,41 @@ export const api = {
     apiFetch<{ task: TaskItem }>(`/api/tasks/${id}`, {
       method: "PATCH",
       body: JSON.stringify(payload),
+    }),
+  submitTaskForReview: (id: number, proof_url?: string | null) =>
+    apiFetch<{ submitted: boolean; review_status: TaskReviewStatus }>(`/api/tasks/${id}/review`, {
+      method: "POST",
+      body: JSON.stringify({ action: "submit", proof_url }),
+    }),
+  reviewTask: (id: number, action: "approve" | "request_changes", comment?: string) =>
+    apiFetch<{ reviewed: boolean; decision: "approve" | "request_changes" }>(
+      `/api/tasks/${id}/review`,
+      {
+        method: "POST",
+        body: JSON.stringify({ action, ...(comment === undefined ? {} : { comment }) }),
+      }
+    ),
+  updateLanguagePreference: (language: "en" | "id") =>
+    apiFetch<{ language: "en" | "id" }>("/api/preferences/language", {
+      method: "PATCH",
+      body: JSON.stringify({ language }),
+    }),
+  getPushSettings: () =>
+    apiFetch<{ configured: boolean; public_key: string | null; subscribed: boolean }>(
+      "/api/notifications/push-settings"
+    ),
+  savePushSubscription: (subscription: {
+    endpoint: string;
+    keys: { p256dh: string; auth: string };
+  }) =>
+    apiFetch<{ subscribed: boolean }>("/api/notifications/push-subscription", {
+      method: "POST",
+      body: JSON.stringify(subscription),
+    }),
+  deletePushSubscription: (endpoint: string) =>
+    apiFetch<{ unsubscribed: boolean }>("/api/notifications/push-subscription", {
+      method: "DELETE",
+      body: JSON.stringify({ endpoint }),
     }),
   deleteTask: (id: number) =>
     apiFetch<{ deleted: boolean; id: number }>(`/api/tasks/${id}`, {

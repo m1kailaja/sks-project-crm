@@ -41,7 +41,7 @@ The workspace always keeps at least one PM.
 
 ### Requirements
 
-- Node.js and npm
+- Node.js 22+ and npm
 - Wrangler (installed with the project dependencies)
 
 ### 1. Install packages
@@ -133,6 +133,20 @@ This project uses Cloudflare Workers and D1. Before deployment:
    ```bash
    npm run deploy
    ```
+
+### Push notifications
+
+Push reminders require HTTPS in production, a browser with Web Push support, and VAPID credentials. Generate a key pair locally with `npm run push:generate-vapid-keys`, then configure the values without committing them:
+
+```bash
+npx wrangler secret put VAPID_PRIVATE_KEY
+npx wrangler secret put VAPID_PUBLIC_KEY
+npx wrangler secret put VAPID_SUBJECT
+```
+
+Use a real contact such as `mailto:you@example.com` for `VAPID_SUBJECT`. For local development, put all three values in the ignored `.dev.vars` file. Never commit the private key.
+
+The Worker sends attendance reminders 30 minutes after scheduled weekly classes to subscribed active workspace members, including PMs. The cron runs every minute for class reminders; deadline checks run every 15 minutes, and review decisions go to subscribed assignees. Members can enable or disable push from Settings. Deploy migration `0009` before deploying this version.
 
 Do **not** run `npm run db:seed:remote` for a real team workspace.
 

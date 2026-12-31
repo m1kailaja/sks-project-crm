@@ -45,6 +45,7 @@ export function CreateTaskDialog({
   const { t } = useLanguage();
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState("");
+  const [matkul, setMatkul] = useState("");
   const [projectId, setProjectId] = useState<string>(
     defaultProjectId ? String(defaultProjectId) : projects[0] ? String(projects[0].id) : ""
   );
@@ -87,10 +88,12 @@ export function CreateTaskDialog({
         title: title.trim(),
         project_id: Number(projectId),
         assignee_ids: assigneeIds.map(Number),
+        matkul: matkul.trim() || null,
         due_date: dueDate || null,
         proof_url: proofUrl.trim() || null,
       });
       setTitle("");
+      setMatkul("");
       setDueDate("");
       setProofUrl("");
       setOpen(false);
@@ -148,6 +151,18 @@ export function CreateTaskDialog({
                   ))}
                 </SelectContent>
               </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="task-matkul">
+                {t("Course (Matkul)")} <span className="font-normal text-muted-foreground">({t("Optional")})</span>
+              </Label>
+              <Input
+                id="task-matkul"
+                maxLength={120}
+                placeholder={t("e.g., Management Information Systems")}
+                value={matkul}
+                onChange={(e) => setMatkul(e.target.value)}
+              />
             </div>
             <div className="space-y-1.5 sm:col-span-2">
               <Label>{t("Assign to")}</Label>

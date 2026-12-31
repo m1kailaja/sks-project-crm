@@ -9,6 +9,24 @@ export function isSafeHttpUrl(value: string): boolean {
   }
 }
 
+function isSupportedPushEndpoint(value: string): boolean {
+  try {
+    const url = new URL(value);
+    const hostname = url.hostname.toLowerCase();
+    return url.protocol === "https:"
+      && !url.username
+      && !url.password
+      && (
+        hostname === "fcm.googleapis.com"
+        || hostname === "web.push.apple.com"
+        || hostname.endsWith(".push.services.mozilla.com")
+        || hostname.endsWith(".notify.windows.com")
+      );
+  } catch {
+    return false;
+  }
+}
+
 const optionalUrlSchema = z
   .string()
   .trim()
@@ -47,6 +65,7 @@ export const createTaskSchema = z.object({
   assignee_ids: z.array(z.coerce.number().int().positive()).min(1).max(50).optional(),
   assignee_id: z.coerce.number().int().positive().optional(),
   title: z.string().trim().min(1, "Task title is required").max(220),
+  matkul: z.string().trim().max(120).transform((v) => v === "" ? null : v).nullable().optional(),
   due_date: optionalDateSchema,
   proof_url: optionalUrlSchema,
 }).transform((data) => ({
@@ -61,6 +80,7 @@ export const updateTaskSchema = z
     status: z.enum(["todo", "doing", "done"]).optional(),
     proof_url: optionalUrlSchema,
     title: z.string().trim().min(1).max(220).optional(),
+    matkul: z.string().trim().max(120).transform((v) => v === "" ? null : v).nullable().optional(),
     due_date: optionalDateSchema,
     assignee_id: z.coerce.number().int().positive().optional(),
     assignee_ids: z.array(z.coerce.number().int().positive()).min(1).max(50).optional(),
@@ -70,11 +90,79 @@ export const updateTaskSchema = z
       data.status !== undefined ||
       data.proof_url !== undefined ||
       data.title !== undefined ||
+      data.matkul !== undefined ||
       data.due_date !== undefined ||
       data.assignee_id !== undefined ||
       data.assignee_ids !== undefined,
     { message: "Provide at least one field to update" }
   );
+
+export const taskReviewSchema = z.discriminatedUnion("action", [
+  z.object({
+    action: z.literal("submit"),
+    proof_url: optionalUrlSchema,
+  }),
+  z.object({
+    action: z.literal("approve"),
+  }),
+  z.object({
+    action: z.literal("request_changes"),
+    comment: z.string().trim().min(1, "A comment is required when requesting changes.").max(1000),
+  }),
+]);
+
+export const pushSubscriptionSchema = z.object({
+  endpoint: z.string().url().max(2048).refine(isSupportedPushEndpoint, {
+    message: "Unsupported push service endpoint.",
+  }),
+  keys: z.object({
+    p256dh: z.string().min(32).max(200),
+    auth: z.string().min(16).max(100),
+  }),
+});
+
+export const languagePreferenceSchema = z.object({
+  language: z.enum(["en", "id"]),
+});
+
+const classScheduleDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((value) => {
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}, { message: "Date must be a valid YYYY-MM-DD date." });
+
+function firstWeekdayOnOrAfter(date: string, weekday: number): string {
+  const timestamp = Date.parse(`${date}T00:00:00.000Z`);
+  const day = new Date(timestamp).getUTCDay();
+  const offset = (weekday - day + 7) % 7;
+  return new Date(timestamp + offset * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+export const classScheduleSchema = z.object({
+  matkul: z.string().trim().min(1, "Mata kuliah wajib diisi.").max(120),
+  weekday: z.coerce.number().int().min(0).max(6),
+  start_time: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/, "Pilih jam mulai yang valid."),
+  start_date: classScheduleDateSchema,
+  end_date: classScheduleDateSchema.nullable().optional().transform((value) => value ?? null),
+  occurrence_limit: z.coerce.number().int().min(1).max(520).nullable().optional()
+    .transform((value) => value ?? null),
+}).superRefine((value, context) => {
+  const hasEndDate = value.end_date !== null;
+  const hasOccurrenceLimit = value.occurrence_limit !== null;
+  if (hasEndDate === hasOccurrenceLimit) {
+    context.addIssue({
+      code: "custom",
+      message: "Choose an end date or a meeting limit.",
+      path: ["end_date"],
+    });
+  }
+  if (value.end_date && value.end_date < firstWeekdayOnOrAfter(value.start_date, value.weekday)) {
+    context.addIssue({
+      code: "custom",
+      message: "The end date must include at least one class meeting.",
+      path: ["end_date"],
+    });
+  }
+});
 
 export const usernameSchema = z
   .string()

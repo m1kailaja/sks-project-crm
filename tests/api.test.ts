@@ -1,6 +1,12 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { exportJWK, generateKeyPair, SignJWT, type JWK } from "jose";
-import { app } from "../worker/index.ts";
+import {
+  app,
+  sendClassAttendanceReminders,
+  sendDeadlineReminders,
+  tomorrowJakarta,
+} from "../worker/index.ts";
 import { clearJwksCache } from "../worker/auth.ts";
 import type { Env } from "../worker/types.ts";
 import { createTestD1 } from "./d1-mock.ts";
@@ -698,7 +704,7 @@ describe("R3 & R4: Tasks API & permission checks", () => {
     expect((await finalView.json() as { requests: Array<{ id: number; status: string; messages: unknown[] }> }).requests.find((thread) => thread.id === id)).toMatchObject({ status: "resolved", messages: [{}, {}] });
   });
 
-  it("Member can move own task todo -> doing -> done with optional proof URL, cannot reopen Done", async () => {
+  it("members must request review before a PM can mark their task Done", async () => {
     const mayaToken = await signAccessToken("maya@team.edu");
     // Task 8 belongs to Maya (id=2) and starts as 'todo'
     const doingRes = await req("/api/tasks/8", {
@@ -711,7 +717,7 @@ describe("R3 & R4: Tasks API & permission checks", () => {
     });
     expect(doingRes.status).toBe(200);
 
-    const doneRes = await req("/api/tasks/8", {
+    const directDoneRes = await req("/api/tasks/8", {
       method: "PATCH",
       headers: {
         "Cf-Access-Jwt-Assertion": mayaToken,
@@ -722,10 +728,53 @@ describe("R3 & R4: Tasks API & permission checks", () => {
         proof_url: "https://github.com/team/capstone/pull/99",
       }),
     });
-    expect(doneRes.status).toBe(200);
-    const doneTask = (await doneRes.json()) as { task: { status: string; proof_url: string } };
-    expect(doneTask.task.status).toBe("done");
-    expect(doneTask.task.proof_url).toBe("https://github.com/team/capstone/pull/99");
+    expect(directDoneRes.status).toBe(409);
+
+    const submitRes = await req("/api/tasks/8/review", {
+      method: "POST",
+      headers: {
+        "Cf-Access-Jwt-Assertion": mayaToken,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        action: "submit",
+        proof_url: "https://github.com/team/capstone/pull/99",
+      }),
+    });
+    expect(submitRes.status).toBe(200);
+    const pmToken = await signAccessToken("alex.pm@team.edu");
+    const reviewQueue = await req("/api/tasks", {
+      headers: { "Cf-Access-Jwt-Assertion": pmToken },
+    });
+    const queuedTask = (await reviewQueue.json() as {
+      tasks: Array<{ id: number; status: string; review_status: string; proof_url: string }>;
+    }).tasks.find((task) => task.id === 8);
+    expect(queuedTask).toMatchObject({
+      status: "doing",
+      review_status: "pending",
+      proof_url: "https://github.com/team/capstone/pull/99",
+    });
+
+    const nonPmApproval = await req("/api/tasks/8/review", {
+      method: "POST",
+      headers: { "Cf-Access-Jwt-Assertion": mayaToken, "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "approve" }),
+    });
+    expect(nonPmApproval.status).toBe(403);
+
+    const approval = await req("/api/tasks/8/review", {
+      method: "POST",
+      headers: { "Cf-Access-Jwt-Assertion": pmToken, "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "approve" }),
+    });
+    expect(approval.status).toBe(200);
+    const doneTasksRes = await req("/api/tasks", {
+      headers: { "Cf-Access-Jwt-Assertion": mayaToken },
+    });
+    const doneTask = (await doneTasksRes.json() as {
+      tasks: Array<{ id: number; status: string; review_status: string }>;
+    }).tasks.find((task) => task.id === 8);
+    expect(doneTask).toMatchObject({ status: "done", review_status: "approved" });
 
     // Member CANNOT reopen Done task
     const reopenMemberRes = await req("/api/tasks/8", {
@@ -739,7 +788,6 @@ describe("R3 & R4: Tasks API & permission checks", () => {
     expect(reopenMemberRes.status).toBe(403);
 
     // PM CAN reopen Done task
-    const pmToken = await signAccessToken("alex.pm@team.edu");
     const reopenPmRes = await req("/api/tasks/8", {
       method: "PATCH",
       headers: {
@@ -749,6 +797,277 @@ describe("R3 & R4: Tasks API & permission checks", () => {
       body: JSON.stringify({ status: "doing" }),
     });
     expect(reopenPmRes.status).toBe(200);
+  });
+
+  it("adds task Matkul and syncs each review submission into one Vault item", async () => {
+    const pmToken = await signAccessToken("alex.pm@team.edu");
+    const mayaToken = await signAccessToken("maya@team.edu");
+    const sofiaToken = await signAccessToken("sofia@team.edu");
+    const createRes = await req("/api/tasks", {
+      method: "POST",
+      headers: { "Cf-Access-Jwt-Assertion": pmToken, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        project_id: 1,
+        assignee_ids: [2],
+        title: "PT 8 Final Report",
+        matkul: "Web Programming 2",
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = await createRes.json() as { task: { id: number; matkul: string } };
+    expect(created.task.matkul).toBe("Web Programming 2");
+
+    const forbiddenSubmit = await req(`/api/tasks/${created.task.id}/review`, {
+      method: "POST",
+      headers: { "Cf-Access-Jwt-Assertion": sofiaToken, "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "submit" }),
+    });
+    expect(forbiddenSubmit.status).toBe(403);
+
+    const firstSubmit = await req(`/api/tasks/${created.task.id}/review`, {
+      method: "POST",
+      headers: { "Cf-Access-Jwt-Assertion": mayaToken, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "submit",
+        proof_url: "https://drive.google.com/file/d/pt8-first/view",
+      }),
+    });
+    expect(firstSubmit.status).toBe(200);
+
+    const initialVaultSearch = await req("/api/files?q=PT8", {
+      headers: { "Cf-Access-Jwt-Assertion": mayaToken },
+    });
+    const initialVaultFiles = (await initialVaultSearch.json() as {
+      files: Array<{ title: string; matkul: string; drive_url: string }>;
+    }).files;
+    expect(initialVaultFiles).toHaveLength(1);
+    expect(initialVaultFiles[0]).toMatchObject({
+      title: "PT 8 Final Report",
+      matkul: "Web Programming 2",
+      drive_url: "https://drive.google.com/file/d/pt8-first/view",
+    });
+
+    const requestChanges = await req(`/api/tasks/${created.task.id}/review`, {
+      method: "POST",
+      headers: { "Cf-Access-Jwt-Assertion": pmToken, "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "request_changes" }),
+    });
+    expect(requestChanges.status).toBe(400);
+
+    const requestWithFeedback = await req(`/api/tasks/${created.task.id}/review`, {
+      method: "POST",
+      headers: { "Cf-Access-Jwt-Assertion": pmToken, "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "request_changes", comment: "Please include the test results." }),
+    });
+    expect(requestWithFeedback.status).toBe(200);
+
+    const rejectedTasks = await req("/api/tasks?mine=true", {
+      headers: { "Cf-Access-Jwt-Assertion": mayaToken },
+    });
+    expect((await rejectedTasks.json() as {
+      tasks: Array<{ id: number; review_status: string; review_comment: string | null }>;
+    }).tasks.find((task) => task.id === created.task.id)).toMatchObject({
+      review_status: "rejected",
+      review_comment: "Please include the test results.",
+    });
+
+    const resubmit = await req(`/api/tasks/${created.task.id}/review`, {
+      method: "POST",
+      headers: { "Cf-Access-Jwt-Assertion": mayaToken, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "submit",
+        proof_url: "https://drive.google.com/file/d/pt8-revised/view",
+      }),
+    });
+    expect(resubmit.status).toBe(200);
+    const revisedVaultSearch = await req("/api/files?q=PT8", {
+      headers: { "Cf-Access-Jwt-Assertion": pmToken },
+    });
+    const revisedVaultFiles = (await revisedVaultSearch.json() as {
+      files: Array<{ title: string; drive_url: string }>;
+    }).files;
+    expect(revisedVaultFiles).toHaveLength(1);
+    expect(revisedVaultFiles[0].drive_url).toBe("https://drive.google.com/file/d/pt8-revised/view");
+
+    const approval = await req(`/api/tasks/${created.task.id}/review`, {
+      method: "POST",
+      headers: { "Cf-Access-Jwt-Assertion": pmToken, "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "approve" }),
+    });
+    expect(approval.status).toBe(200);
+  });
+
+  it("persists language preferences and scopes push subscriptions to the signed-in member", async () => {
+    const mayaToken = await signAccessToken("maya@team.edu");
+    const sofiaToken = await signAccessToken("sofia@team.edu");
+    const env = {
+      VAPID_PUBLIC_KEY: "public-test-key",
+      VAPID_PRIVATE_KEY: "private-test-key",
+      VAPID_SUBJECT: "mailto:push@example.test",
+    };
+
+    const languageRes = await req("/api/preferences/language", {
+      method: "PATCH",
+      headers: { "Cf-Access-Jwt-Assertion": mayaToken, "Content-Type": "application/json" },
+      body: JSON.stringify({ language: "en" }),
+    });
+    expect(languageRes.status).toBe(200);
+    const meRes = await req("/api/me", {
+      headers: { "Cf-Access-Jwt-Assertion": mayaToken },
+    });
+    expect((await meRes.json() as { member: { preferred_language: string } }).member.preferred_language)
+      .toBe("en");
+
+    const endpoint = "https://fcm.googleapis.com/subscription/opaque";
+    const settingsBefore = await req("/api/notifications/push-settings", {
+      headers: { "Cf-Access-Jwt-Assertion": mayaToken },
+    }, env);
+    expect(await settingsBefore.json()).toMatchObject({
+      configured: true,
+      public_key: "public-test-key",
+      subscribed: false,
+    });
+
+    const unsafeEndpoint = await req("/api/notifications/push-subscription", {
+      method: "POST",
+      headers: { "Cf-Access-Jwt-Assertion": mayaToken, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        endpoint: "https://127.0.0.1/internal",
+        keys: { p256dh: "p".repeat(65), auth: "a".repeat(24) },
+      }),
+    }, env);
+    expect(unsafeEndpoint.status).toBe(400);
+
+    const saveRes = await req("/api/notifications/push-subscription", {
+      method: "POST",
+      headers: { "Cf-Access-Jwt-Assertion": mayaToken, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        endpoint,
+        keys: { p256dh: "p".repeat(65), auth: "a".repeat(24) },
+      }),
+    }, env);
+    expect(saveRes.status).toBe(201);
+
+    const otherMemberClaim = await req("/api/notifications/push-subscription", {
+      method: "POST",
+      headers: { "Cf-Access-Jwt-Assertion": sofiaToken, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        endpoint,
+        keys: { p256dh: "q".repeat(65), auth: "b".repeat(24) },
+      }),
+    }, env);
+    expect(otherMemberClaim.status).toBe(409);
+
+    const otherMemberDelete = await req("/api/notifications/push-subscription", {
+      method: "DELETE",
+      headers: { "Cf-Access-Jwt-Assertion": sofiaToken, "Content-Type": "application/json" },
+      body: JSON.stringify({ endpoint }),
+    }, env);
+    expect(otherMemberDelete.status).toBe(200);
+    const stillSubscribed = await req("/api/notifications/push-settings", {
+      headers: { "Cf-Access-Jwt-Assertion": mayaToken },
+    }, env);
+    expect((await stillSubscribed.json() as { subscribed: boolean }).subscribed).toBe(true);
+
+    const deleteRes = await req("/api/notifications/push-subscription", {
+      method: "DELETE",
+      headers: { "Cf-Access-Jwt-Assertion": mayaToken, "Content-Type": "application/json" },
+      body: JSON.stringify({ endpoint }),
+    }, env);
+    expect(deleteRes.status).toBe(200);
+    const settingsAfter = await req("/api/notifications/push-settings", {
+      headers: { "Cf-Access-Jwt-Assertion": mayaToken },
+    }, env);
+    expect((await settingsAfter.json() as { subscribed: boolean }).subscribed).toBe(false);
+  });
+
+  it("calculates tomorrow in Jakarta time and skips cron work without configured VAPID keys", async () => {
+    expect(tomorrowJakarta(new Date("2025-01-01T17:30:00.000Z"))).toBe("2025-01-03");
+    expect(tomorrowJakarta(new Date("2025-01-02T16:30:00.000Z"))).toBe("2025-01-03");
+    await expect(sendDeadlineReminders(makeEnv(), new Date("2025-01-02T02:00:00.000Z")))
+      .resolves.toBeUndefined();
+  });
+
+  it("sends and deduplicates a scheduled H-1 push reminder", async () => {
+    const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    const publicJwk = publicKey.export({ format: "jwk" });
+    const privateJwk = privateKey.export({ format: "jwk" });
+    const publicBytes = Buffer.concat([
+      Buffer.from([4]),
+      Buffer.from(publicJwk.x!, "base64url"),
+      Buffer.from(publicJwk.y!, "base64url"),
+    ]);
+    const serverPublicKey = publicBytes.toString("base64url");
+    const endpoint = "https://fcm.googleapis.com/subscription/scheduled";
+    await testDb.db.prepare(
+      "UPDATE tasks SET due_date = '2025-01-03', status = 'doing' WHERE id = 8"
+    ).run();
+    await testDb.db.prepare(
+      "INSERT INTO push_subscriptions (member_id, endpoint, p256dh, auth) VALUES (?, ?, ?, ?)"
+    ).bind(2, endpoint, serverPublicKey, randomBytes(16).toString("base64url")).run();
+    const pushFetch = vi.fn(async () => new Response(null, { status: 201 }));
+    vi.stubGlobal("fetch", pushFetch);
+
+    const env = makeEnv({
+      VAPID_PUBLIC_KEY: serverPublicKey,
+      VAPID_PRIVATE_KEY: privateJwk.d,
+      VAPID_SUBJECT: "mailto:push@example.test",
+    });
+    await sendDeadlineReminders(env, new Date("2025-01-02T02:00:00.000Z"));
+    await sendDeadlineReminders(env, new Date("2025-01-02T02:15:00.000Z"));
+
+    expect(pushFetch).toHaveBeenCalledTimes(1);
+    const delivery = await testDb.db.prepare(
+      "SELECT sent_at FROM notification_deliveries WHERE task_id = 8 AND member_id = 2 AND kind = 'deadline_h1'"
+    ).first<{ sent_at: string }>();
+    expect(delivery?.sent_at).toBe("2025-01-02T02:00:00.000Z");
+  });
+
+  it("sends and deduplicates attendance reminders for subscribed PMs and members", async () => {
+    const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    const publicJwk = publicKey.export({ format: "jwk" });
+    const privateJwk = privateKey.export({ format: "jwk" });
+    const publicBytes = Buffer.concat([
+      Buffer.from([4]),
+      Buffer.from(publicJwk.x!, "base64url"),
+      Buffer.from(publicJwk.y!, "base64url"),
+    ]);
+    const serverPublicKey = publicBytes.toString("base64url");
+    const addSubscription = (memberId: number) =>
+      testDb.db.prepare(
+        "INSERT INTO push_subscriptions (member_id, endpoint, p256dh, auth) VALUES (?, ?, ?, ?)"
+      ).bind(
+        memberId,
+        `https://fcm.googleapis.com/subscription/class-${memberId}`,
+        serverPublicKey,
+        randomBytes(16).toString("base64url")
+      ).run();
+
+    await testDb.db.prepare(
+      `INSERT INTO class_schedules (
+        workspace_id, matkul, weekday, start_time, start_date,
+        end_date, occurrence_limit, created_by, created_at, updated_at
+      ) VALUES (1, 'Basis Data', 5, '09:00', '2025-01-01', NULL, 2, 1, ?, ?)`
+    ).bind("2025-01-01T00:00:00.000Z", "2025-01-01T00:00:00.000Z").run();
+    await addSubscription(1);
+    await addSubscription(2);
+    const pushFetch = vi.fn(async () => new Response(null, { status: 201 }));
+    vi.stubGlobal("fetch", pushFetch);
+
+    const env = makeEnv({
+      VAPID_PUBLIC_KEY: serverPublicKey,
+      VAPID_PRIVATE_KEY: privateJwk.d,
+      VAPID_SUBJECT: "mailto:push@example.test",
+    });
+    const reminderTime = new Date("2025-01-03T02:30:00.000Z");
+    await sendClassAttendanceReminders(env, reminderTime);
+    await sendClassAttendanceReminders(env, reminderTime);
+
+    expect(pushFetch).toHaveBeenCalledTimes(2);
+    const deliveries = await testDb.db.prepare(
+      "SELECT member_id FROM class_notification_deliveries WHERE schedule_id = 1 ORDER BY member_id"
+    ).all<{ member_id: number }>();
+    expect(deliveries.results.map((delivery) => delivery.member_id)).toEqual([1, 2]);
   });
 
   it("Member cannot edit another member's task, create tasks, delete tasks, or edit title/due_date", async () => {
@@ -996,5 +1315,101 @@ describe("R7: Vault save, search, and delete permissions", () => {
       }),
     });
     expect(badUrlRes.status).toBe(400);
+  });
+});
+
+describe("Class schedule permissions and CRUD", () => {
+  const schedulePayload = {
+    matkul: "Basis Data",
+    weekday: 1,
+    start_time: "09:30",
+    start_date: "2026-03-01",
+    end_date: null,
+    occurrence_limit: 16,
+  };
+
+  it("allows all members to read schedules but restricts create, edit, and delete to PMs", async () => {
+    const pmToken = await signAccessToken("alex.pm@team.edu");
+    const memberToken = await signAccessToken("maya@team.edu");
+    const memberHeaders = { "Cf-Access-Jwt-Assertion": memberToken };
+    const jsonHeaders = {
+      "Cf-Access-Jwt-Assertion": pmToken,
+      "Content-Type": "application/json",
+    };
+
+    expect((await req("/api/class-schedules", { headers: memberHeaders })).status).toBe(200);
+    const memberCreate = await req("/api/class-schedules", {
+      method: "POST",
+      headers: { ...memberHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify(schedulePayload),
+    });
+    expect(memberCreate.status).toBe(403);
+
+    const createdResponse = await req("/api/class-schedules", {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify(schedulePayload),
+    });
+    expect(createdResponse.status).toBe(201);
+    const created = (await createdResponse.json()) as {
+      schedule: { id: number; matkul: string; occurrence_limit: number };
+    };
+    expect(created.schedule).toMatchObject({
+      matkul: "Basis Data",
+      occurrence_limit: 16,
+    });
+
+    const memberSchedules = await req("/api/class-schedules", { headers: memberHeaders });
+    expect((await memberSchedules.json() as { schedules: unknown[] }).schedules).toHaveLength(1);
+
+    const updatedPayload = {
+      ...schedulePayload,
+      matkul: "Basis Data II",
+      start_time: "10:00",
+      occurrence_limit: 20,
+    };
+    const memberUpdate = await req(`/api/class-schedules/${created.schedule.id}`, {
+      method: "PATCH",
+      headers: { ...memberHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify(updatedPayload),
+    });
+    expect(memberUpdate.status).toBe(403);
+
+    const updatedResponse = await req(`/api/class-schedules/${created.schedule.id}`, {
+      method: "PATCH",
+      headers: jsonHeaders,
+      body: JSON.stringify(updatedPayload),
+    });
+    expect(updatedResponse.status).toBe(200);
+    expect((await updatedResponse.json() as { schedule: { matkul: string; start_time: string } }).schedule)
+      .toMatchObject({ matkul: "Basis Data II", start_time: "10:00" });
+
+    const memberDelete = await req(`/api/class-schedules/${created.schedule.id}`, {
+      method: "DELETE",
+      headers: memberHeaders,
+    });
+    expect(memberDelete.status).toBe(403);
+
+    const deleted = await req(`/api/class-schedules/${created.schedule.id}`, {
+      method: "DELETE",
+      headers: { "Cf-Access-Jwt-Assertion": pmToken },
+    });
+    expect(deleted.status).toBe(200);
+  });
+
+  it("rejects schedules without exactly one valid repeat limit", async () => {
+    const pmToken = await signAccessToken("alex.pm@team.edu");
+    const invalid = await req("/api/class-schedules", {
+      method: "POST",
+      headers: {
+        "Cf-Access-Jwt-Assertion": pmToken,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        ...schedulePayload,
+        end_date: "2026-03-30",
+      }),
+    });
+    expect(invalid.status).toBe(400);
   });
 });
