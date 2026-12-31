@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import { Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -20,6 +20,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { api } from "@/lib/api";
+import { useLanguage } from "@/lib/i18n";
 import type { Member, ProjectSummary } from "@/lib/types";
 
 export function CreateTaskDialog({
@@ -29,6 +30,7 @@ export function CreateTaskDialog({
   defaultAssigneeId,
   triggerVariant = "default",
   triggerLabel = "Assign Task",
+  trigger,
   onCreated,
 }: {
   projects: ProjectSummary[];
@@ -37,8 +39,10 @@ export function CreateTaskDialog({
   defaultAssigneeId?: number;
   triggerVariant?: "default" | "outline" | "secondary";
   triggerLabel?: string;
+  trigger?: ReactNode;
   onCreated: () => Promise<void> | void;
 }) {
+  const { t } = useLanguage();
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState("");
   const [projectId, setProjectId] = useState<string>(
@@ -73,7 +77,7 @@ export function CreateTaskDialog({
     e.preventDefault();
     setError(null);
     if (!title.trim() || !projectId || assigneeIds.length === 0) {
-      setError("Title, project, and at least one assignee are required.");
+      setError(t("Title, project, and at least one assignee are required."));
       return;
     }
 
@@ -92,7 +96,7 @@ export function CreateTaskDialog({
       setOpen(false);
       await onCreated();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to assign task.");
+      setError(err instanceof Error ? err.message : t("Failed to assign task."));
     } finally {
       setSubmitting(false);
     }
@@ -103,24 +107,26 @@ export function CreateTaskDialog({
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>
-        <Button variant={triggerVariant} size="sm" disabled={disabled}>
-          <Plus className="size-4" />
-          <span>{triggerLabel}</span>
-        </Button>
+        {trigger ?? (
+          <Button variant={triggerVariant} size="sm" disabled={disabled}>
+            <Plus className="size-4" />
+            <span>{t(triggerLabel)}</span>
+          </Button>
+        )}
       </DialogTrigger>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Assign a task</DialogTitle>
+          <DialogTitle>{t("Assign a task")}</DialogTitle>
           <DialogDescription>
-            New tasks start as <strong>To do</strong> and immediately appear in the assignee&apos;s queue.
+            {t("New tasks start as")} <strong>{t("To do")}</strong> {t("and immediately appear in the assignee's queue.")}
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="space-y-1.5">
-            <Label htmlFor="task-title">Task title</Label>
+            <Label htmlFor="task-title">{t("Task title")}</Label>
             <Input
               id="task-title"
-              placeholder="e.g., Implement vault search filter"
+              placeholder={t("e.g., Implement vault search filter")}
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               required
@@ -129,10 +135,10 @@ export function CreateTaskDialog({
           </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
-              <Label htmlFor="task-project">Project</Label>
+              <Label htmlFor="task-project">{t("Project")}</Label>
               <Select value={projectId} onValueChange={setProjectId}>
                 <SelectTrigger id="task-project">
-                  <SelectValue placeholder="Choose project" />
+                  <SelectValue placeholder={t("Choose project")} />
                 </SelectTrigger>
                 <SelectContent>
                   {projects.map((p) => (
@@ -144,7 +150,7 @@ export function CreateTaskDialog({
               </Select>
             </div>
             <div className="space-y-1.5 sm:col-span-2">
-              <Label>Assign to</Label>
+              <Label>{t("Assign to")}</Label>
               <div className="grid gap-2 rounded-md border p-3 sm:grid-cols-2">
                 {members.map((m) => {
                   const value = String(m.id);
@@ -169,7 +175,7 @@ export function CreateTaskDialog({
           </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
-              <Label htmlFor="task-due">Due date</Label>
+              <Label htmlFor="task-due">{t("Due date")}</Label>
               <Input
                 id="task-due"
                 type="date"
@@ -178,7 +184,7 @@ export function CreateTaskDialog({
               />
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="task-proof">Proof link (optional)</Label>
+              <Label htmlFor="task-proof">{t("Proof link (optional)")}</Label>
               <Input
                 id="task-proof"
                 type="url"
@@ -195,10 +201,10 @@ export function CreateTaskDialog({
           )}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setOpen(false)}>
-              Cancel
+              {t("Cancel")}
             </Button>
             <Button type="submit" disabled={submitting}>
-              {submitting ? "Assigning..." : "Assign task"}
+              {submitting ? t("Assigning...") : t("Assign task")}
             </Button>
           </DialogFooter>
         </form>

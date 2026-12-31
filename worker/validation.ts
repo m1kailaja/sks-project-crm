@@ -84,6 +84,11 @@ export const usernameSchema = z
   .regex(/^[a-zA-Z0-9._-]+$/, "Use only letters, numbers, dots, underscores, and hyphens")
   .transform((username) => username.toLowerCase());
 
+export const updateMemberProfileSchema = z.object({
+  name: z.string().trim().min(1, "Name is required").max(120),
+  username: usernameSchema,
+});
+
 export const createHelpRequestSchema = z.object({
   recipient_id: z.coerce.number().int().positive(),
   task_id: z.union([z.coerce.number().int().positive(), z.literal(""), z.null()]).optional()
@@ -95,8 +100,7 @@ export const helpRequestMessageSchema = z.object({
   message: z.string().trim().min(1).max(4000),
 });
 
-export const createFileSchema = z
-  .object({
+const fileFieldsSchema = z.object({
     project_id: z
       .union([z.coerce.number().int().positive(), z.literal(""), z.null()])
       .optional()
@@ -109,12 +113,28 @@ export const createFileSchema = z
       .transform((v) => (v === "" ? null : v))
       .nullable()
       .optional(),
+    matkul: z
+      .string()
+      .trim()
+      .max(120, "Mata kuliah maksimal 120 karakter")
+      .transform((v) => (v === "" ? null : v))
+      .nullable()
+      .optional(),
     drive_url: optionalUrlSchema,
     repo_url: optionalUrlSchema,
-  })
-  .refine((data) => Boolean(data.drive_url || data.repo_url), {
-    message: "Provide at least a Drive link or a Git repository link",
   });
+
+export const createFileSchema = fileFieldsSchema.refine(
+  (data) => Boolean(data.drive_url || data.repo_url),
+  {
+    message: "Provide at least a Drive link or a Git repository link",
+  }
+);
+
+export const updateFileSchema = fileFieldsSchema.partial().refine(
+  (data) => Object.values(data).some((value) => value !== undefined),
+  { message: "Provide at least one field to update" }
+);
 
 export function parsePositiveIntId(raw: string): number | null {
   if (!/^\d+$/.test(raw)) return null;

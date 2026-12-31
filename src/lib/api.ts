@@ -127,6 +127,15 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify({ role }),
     }),
+  updateMemberProfile: (memberId: number, payload: { name: string; username: string }) =>
+    apiFetch<{ member: Member }>(`/api/members/${memberId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deactivateMember: (memberId: number) =>
+    apiFetch<{ removed: boolean; id: number }>(`/api/members/${memberId}`, {
+      method: "DELETE",
+    }),
   getProjects: () => apiFetch<{ projects: ProjectSummary[] }>("/api/projects"),
   createProject: (payload: {
     name: string;
@@ -226,12 +235,28 @@ export const api = {
   createFile: (payload: {
     project_id?: number | null;
     title: string;
+    matkul?: string | null;
     type?: string | null;
     drive_url?: string | null;
     repo_url?: string | null;
   }) =>
     apiFetch<{ file: VaultFile }>("/api/files", {
       method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateFile: (
+    id: number,
+    payload: {
+      project_id?: number | null;
+      title?: string;
+      matkul?: string | null;
+      type?: string | null;
+      drive_url?: string | null;
+      repo_url?: string | null;
+    }
+  ) =>
+    apiFetch<{ file: VaultFile }>(`/api/files/${id}`, {
+      method: "PATCH",
       body: JSON.stringify(payload),
     }),
   deleteFile: (id: number) =>

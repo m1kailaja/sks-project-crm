@@ -1,5 +1,6 @@
 import { CheckCircle2, Circle, Clock } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { useLanguage } from "@/lib/i18n";
 import type { TaskStatus } from "@/lib/types";
 
 const STATUS_META: Record<
@@ -12,12 +13,13 @@ const STATUS_META: Record<
 };
 
 export function StatusBadge({ status }: { status: TaskStatus }) {
+  const { t } = useLanguage();
   const meta = STATUS_META[status];
   const Icon = meta.icon;
   return (
     <Badge variant={meta.variant}>
       <Icon className="size-3" aria-hidden="true" />
-      <span>{meta.label}</span>
+      <span>{t(meta.label)}</span>
     </Badge>
   );
 }

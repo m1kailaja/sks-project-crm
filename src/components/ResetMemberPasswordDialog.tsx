@@ -11,6 +11,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { api } from "@/lib/api";
+import { useLanguage } from "@/lib/i18n";
 
 export function ResetMemberPasswordDialog({
   memberId,
@@ -19,6 +20,7 @@ export function ResetMemberPasswordDialog({
   memberId: number;
   memberName: string;
 }) {
+  const { t } = useLanguage();
   const [open, setOpen] = useState(false);
   const [resetUrl, setResetUrl] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -32,7 +34,7 @@ export function ResetMemberPasswordDialog({
       const result = await api.createPasswordReset(memberId);
       setResetUrl(`${window.location.origin}/login#reset=${encodeURIComponent(result.reset_code)}`);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Could not create password reset link.");
+      setError(reason instanceof Error ? reason.message : t("Could not create password reset link."));
     } finally {
       setCreating(false);
     }
@@ -43,7 +45,7 @@ export function ResetMemberPasswordDialog({
       await navigator.clipboard.writeText(resetUrl);
       setCopied(true);
     } catch {
-      setError("Could not copy automatically. Select and copy the reset link above.");
+      setError(t("Could not copy automatically. Select and copy the reset link above."));
     }
   }
 
@@ -60,26 +62,26 @@ export function ResetMemberPasswordDialog({
       }}
     >
       <DialogTrigger asChild>
-        <Button type="button" size="sm" variant="outline"><KeyRound className="size-3.5" /> Reset password</Button>
+        <Button type="button" size="sm" variant="outline"><KeyRound className="size-3.5" /> {t("Reset password")}</Button>
       </DialogTrigger>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Reset {memberName}&apos;s password</DialogTitle>
+          <DialogTitle>{t("Reset {name}'s password", { name: memberName })}</DialogTitle>
           <DialogDescription>
-            Create a private, one-time password reset link. It expires in one hour and signs out their active sessions.
+            {t("Create a private, one-time password reset link. It expires in one hour and signs out their active sessions.")}
           </DialogDescription>
         </DialogHeader>
         {resetUrl ? (
           <div className="space-y-3">
-            <Input aria-label="One-time password reset link" readOnly value={resetUrl} onFocus={(event) => event.currentTarget.select()} />
+            <Input aria-label={t("One-time password reset link")} readOnly value={resetUrl} onFocus={(event) => event.currentTarget.select()} />
             <Button type="button" className="w-full" onClick={() => void copyLink()}>
               {copied ? <Check className="size-4" /> : <Copy className="size-4" />}
-              {copied ? "Copied" : "Copy reset link"}
+              {copied ? t("Copied") : t("Copy reset link")}
             </Button>
           </div>
         ) : (
           <Button type="button" disabled={creating} onClick={() => void createResetLink()}>
-            {creating ? "Creating link..." : "Create reset link"}
+            {creating ? t("Creating link...") : t("Create reset link")}
           </Button>
         )}
         {error && <p role="alert" className="text-xs font-medium text-rose-700">{error}</p>}

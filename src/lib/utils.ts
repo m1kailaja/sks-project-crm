@@ -5,12 +5,15 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
-export function formatShortDate(ymd: string | null | undefined): string {
+export function formatShortDate(
+  ymd: string | null | undefined,
+  locale = "en-US"
+): string {
   if (!ymd) return "No due date";
   const datePart = ymd.slice(0, 10);
   const parsed = Date.parse(`${datePart}T00:00:00Z`);
   if (Number.isNaN(parsed)) return ymd;
-  return new Intl.DateTimeFormat("en-US", {
+  return new Intl.DateTimeFormat(locale, {
     month: "short",
     day: "numeric",
     year: "numeric",

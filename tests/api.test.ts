@@ -364,6 +364,144 @@ describe("Password auth, workspace setup, and invites", () => {
     });
     expect(reusedReset.status).toBe(400);
   });
+
+  it("limits member profile edits to a PM and rejects duplicate or cross-workspace usernames", async () => {
+    const owner = await createWorkspace("owner@first.test", "First Team");
+    const inviteFirst = await req("/api/invites", {
+      method: "POST",
+      headers: { Cookie: owner.cookie!, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "First Teammate", username: "firstmate" }),
+    });
+    const firstInvite = await inviteFirst.json() as { invite_code: string };
+    await req("/api/auth/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ invite_code: firstInvite.invite_code, password: "firstmate-password-123" }),
+    });
+    const inviteSecond = await req("/api/invites", {
+      method: "POST",
+      headers: { Cookie: owner.cookie!, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Second Teammate", username: "secondmate" }),
+    });
+    const secondInvite = await inviteSecond.json() as { invite_code: string };
+    await req("/api/auth/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ invite_code: secondInvite.invite_code, password: "secondmate-password-123" }),
+    });
+
+    const members = await req("/api/members", { headers: { Cookie: owner.cookie! } });
+    const memberList = await members.json() as { members: Array<{ id: number; username: string }> };
+    const firstMate = memberList.members.find((member) => member.username === "firstmate")!;
+    const secondMate = memberList.members.find((member) => member.username === "secondmate")!;
+
+    const edited = await req(`/api/members/${firstMate.id}`, {
+      method: "PATCH",
+      headers: { Cookie: owner.cookie!, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Updated Teammate", username: "updatedmate" }),
+    });
+    expect(edited.status).toBe(200);
+    expect((await edited.json() as { member: { name: string; username: string } }).member)
+      .toMatchObject({ name: "Updated Teammate", username: "updatedmate" });
+
+    const duplicate = await req(`/api/members/${firstMate.id}`, {
+      method: "PATCH",
+      headers: { Cookie: owner.cookie!, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Updated Teammate", username: secondMate.username }),
+    });
+    expect(duplicate.status).toBe(409);
+
+    const memberCookie = (await req("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "secondmate", password: "secondmate-password-123" }),
+    })).headers.get("Set-Cookie")?.split(";")[0];
+    const forbidden = await req(`/api/members/${firstMate.id}`, {
+      method: "PATCH",
+      headers: { Cookie: memberCookie!, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Nope", username: "nope" }),
+    });
+    expect(forbidden.status).toBe(403);
+
+    const otherOwner = await createWorkspace("owner@second.test", "Second Team");
+    const otherMembers = await req("/api/members", { headers: { Cookie: otherOwner.cookie! } });
+    const otherOwnerId = (await otherMembers.json() as { members: Array<{ id: number }> }).members[0].id;
+    const crossWorkspace = await req(`/api/members/${otherOwnerId}`, {
+      method: "PATCH",
+      headers: { Cookie: owner.cookie!, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Cross Workspace", username: "crossworkspace" }),
+    });
+    expect(crossWorkspace.status).toBe(404);
+  });
+
+  it("deactivates members, revokes sessions, and preserves their assigned task history", async () => {
+    const owner = await createWorkspace("owner@first.test", "First Team");
+    const inviteRes = await req("/api/invites", {
+      method: "POST",
+      headers: { Cookie: owner.cookie!, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "History Member", username: "historymember" }),
+    });
+    const invite = await inviteRes.json() as { invite_code: string };
+    const joinRes = await req("/api/auth/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ invite_code: invite.invite_code, password: "history-member-password-123" }),
+    });
+    const memberCookie = joinRes.headers.get("Set-Cookie")?.split(";")[0]!;
+    const membersRes = await req("/api/members", { headers: { Cookie: owner.cookie! } });
+    const target = (await membersRes.json() as { members: Array<{ id: number; username: string }> })
+      .members.find((member) => member.username === "historymember")!;
+
+    const promote = await req(`/api/members/${target.id}/role`, {
+      method: "PATCH",
+      headers: { Cookie: owner.cookie!, "Content-Type": "application/json" },
+      body: JSON.stringify({ role: "pm" }),
+    });
+    expect(promote.status).toBe(200);
+
+    const projectRes = await req("/api/projects", {
+      method: "POST",
+      headers: { Cookie: owner.cookie!, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "History project" }),
+    });
+    const project = await projectRes.json() as { project: { id: number } };
+    const taskRes = await req("/api/tasks", {
+      method: "POST",
+      headers: { Cookie: owner.cookie!, "Content-Type": "application/json" },
+      body: JSON.stringify({ project_id: project.project.id, assignee_ids: [target.id], title: "Keep this history" }),
+    });
+    expect(taskRes.status).toBe(201);
+    const task = await taskRes.json() as { task: { id: number } };
+
+    const ownerMe = await req("/api/me", { headers: { Cookie: owner.cookie! } });
+    const ownerId = (await ownerMe.json() as { member: { id: number } }).member.id;
+    const selfRemoval = await req(`/api/members/${ownerId}`, {
+      method: "DELETE",
+      headers: { Cookie: owner.cookie! },
+    });
+    expect(selfRemoval.status).toBe(409);
+    const removed = await req(`/api/members/${target.id}`, {
+      method: "DELETE",
+      headers: { Cookie: owner.cookie! },
+    });
+    expect(removed.status).toBe(200);
+    expect((await req("/api/me", { headers: { Cookie: memberCookie } })).status).toBe(401);
+
+    const activeMembers = await req("/api/members", { headers: { Cookie: owner.cookie! } });
+    const activeMemberList = await activeMembers.json() as { members: Array<{ id: number; role: string }> };
+    expect(activeMemberList.members).toHaveLength(1);
+    expect(activeMemberList.members[0]).toMatchObject({ id: ownerId, role: "pm" });
+    const tasks = await req("/api/tasks", { headers: { Cookie: owner.cookie! } });
+    expect((await tasks.json() as { tasks: Array<{ id: number; assignee_id: number }> }).tasks)
+      .toContainEqual(expect.objectContaining({ id: task.task.id, assignee_id: target.id }));
+
+    const inactiveLogin = await req("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "historymember", password: "history-member-password-123" }),
+    });
+    expect(inactiveLogin.status).toBe(401);
+  });
 });
 
 describe("R2: Projects API & role checks", () => {
@@ -713,14 +851,23 @@ describe("R7: Vault save, search, and delete permissions", () => {
       body: JSON.stringify({
         project_id: 1,
         title: "Midterm Evaluation Slides",
+        matkul: "Web Programming 2",
         type: "Slides",
         drive_url: "https://drive.google.com/file/d/midterm-slides/view",
       }),
     });
     expect(addRes.status).toBe(201);
-    const created = (await addRes.json()) as { file: { id: number; uploaded_by: number; uploaded_by_name: string } };
+    const created = (await addRes.json()) as {
+      file: {
+        id: number;
+        matkul: string;
+        uploaded_by: number;
+        uploaded_by_name: string;
+      };
+    };
     expect(created.file.uploaded_by).toBe(3); // Noah
     expect(created.file.uploaded_by_name).toBe("Noah Patel");
+    expect(created.file.matkul).toBe("Web Programming 2");
 
     const searchRes = await req("/api/files?q=Midterm%20Evaluation", {
       headers: { "Cf-Access-Jwt-Assertion": noahToken },
@@ -730,12 +877,40 @@ describe("R7: Vault save, search, and delete permissions", () => {
     expect(searchData.files).toHaveLength(1);
     expect(searchData.files[0].title).toBe("Midterm Evaluation Slides");
 
+    const matkulSearchRes = await req("/api/files?q=Web%20Programming%202", {
+      headers: { "Cf-Access-Jwt-Assertion": noahToken },
+    });
+    const matkulSearchData = (await matkulSearchRes.json()) as {
+      files: Array<{ matkul: string }>;
+    };
+    expect(matkulSearchData.files).toHaveLength(1);
+    expect(matkulSearchData.files[0].matkul).toBe("Web Programming 2");
+
     // Search by semester works
     const semRes = await req("/api/files?q=Spring%202026", {
       headers: { "Cf-Access-Jwt-Assertion": noahToken },
     });
     const semData = (await semRes.json()) as { files: Array<{ project_semester: string }> };
     expect(semData.files.length).toBeGreaterThanOrEqual(3);
+
+    const spacedAssignment = await req("/api/files", {
+      method: "POST",
+      headers: {
+        "Cf-Access-Jwt-Assertion": noahToken,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        title: "PT 8",
+        matkul: "Web Programming 2",
+        drive_url: "https://drive.google.com/file/d/pt-eight/view",
+      }),
+    });
+    expect(spacedAssignment.status).toBe(201);
+    const compactSearch = await req("/api/files?q=PT8", {
+      headers: { "Cf-Access-Jwt-Assertion": noahToken },
+    });
+    const compactSearchData = await compactSearch.json() as { files: Array<{ title: string }> };
+    expect(compactSearchData.files[0]?.title).toBe("PT 8");
 
     // Member cannot delete file (403)
     const delMemberRes = await req(`/api/files/${created.file.id}`, {
@@ -751,6 +926,50 @@ describe("R7: Vault save, search, and delete permissions", () => {
       headers: { "Cf-Access-Jwt-Assertion": pmToken },
     });
     expect(delPmRes.status).toBe(200);
+  });
+
+  it("only lets a PM edit vault entries and their mata kuliah", async () => {
+    const noahToken = await signAccessToken("noah@team.edu");
+    const addRes = await req("/api/files", {
+      method: "POST",
+      headers: {
+        "Cf-Access-Jwt-Assertion": noahToken,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        title: "PT 1",
+        matkul: "Matkul lama",
+        project_id: 1,
+        drive_url: "https://drive.google.com/file/d/assignment/view",
+      }),
+    });
+    const created = (await addRes.json()) as { file: { id: number } };
+
+    const memberEdit = await req(`/api/files/${created.file.id}`, {
+      method: "PATCH",
+      headers: {
+        "Cf-Access-Jwt-Assertion": noahToken,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ matkul: "Matkul baru" }),
+    });
+    expect(memberEdit.status).toBe(403);
+
+    const pmToken = await signAccessToken("alex.pm@team.edu");
+    const pmEdit = await req(`/api/files/${created.file.id}`, {
+      method: "PATCH",
+      headers: {
+        "Cf-Access-Jwt-Assertion": pmToken,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ title: "PT 1 — revisi", matkul: "Matkul baru" }),
+    });
+    expect(pmEdit.status).toBe(200);
+    const updated = (await pmEdit.json()) as {
+      file: { title: string; matkul: string };
+    };
+    expect(updated.file.title).toBe("PT 1 — revisi");
+    expect(updated.file.matkul).toBe("Matkul baru");
   });
 
   it("rejects vault entry with no links or invalid protocol", async () => {

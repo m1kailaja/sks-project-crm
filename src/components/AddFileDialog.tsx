@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -20,55 +20,93 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { api } from "@/lib/api";
-import type { ProjectSummary } from "@/lib/types";
+import { useLanguage } from "@/lib/i18n";
+import type { ProjectSummary, VaultFile } from "@/lib/types";
 
-const FILE_TYPES = ["Report", "Slides", "Design", "Repo", "Folder", "Other"];
+const FILE_TYPES = [
+  { value: "Report", label: "Report" },
+  { value: "Slides", label: "Slides" },
+  { value: "Design", label: "Design" },
+  { value: "Repo", label: "Repository" },
+  { value: "Folder", label: "Folder" },
+  { value: "Other", label: "Other" },
+];
 
 export function AddFileDialog({
   projects,
   onCreated,
+  trigger,
+  initialFile,
 }: {
   projects: ProjectSummary[];
   onCreated: () => Promise<void> | void;
+  trigger?: ReactNode;
+  initialFile?: VaultFile;
 }) {
+  const { t } = useLanguage();
   const [open, setOpen] = useState(false);
-  const [title, setTitle] = useState("");
-  const [projectId, setProjectId] = useState<string>("none");
-  const [type, setType] = useState<string>("Report");
-  const [driveUrl, setDriveUrl] = useState("");
-  const [repoUrl, setRepoUrl] = useState("");
+  const [title, setTitle] = useState(initialFile?.title ?? "");
+  const [matkul, setMatkul] = useState(initialFile?.matkul ?? "");
+  const [projectId, setProjectId] = useState<string>(
+    initialFile?.project_id ? String(initialFile.project_id) : "none"
+  );
+  const [type, setType] = useState<string>(initialFile?.type ?? "Other");
+  const [driveUrl, setDriveUrl] = useState(initialFile?.drive_url ?? "");
+  const [repoUrl, setRepoUrl] = useState(initialFile?.repo_url ?? "");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setTitle(initialFile?.title ?? "");
+    setMatkul(initialFile?.matkul ?? "");
+    setProjectId(
+      initialFile?.project_id ? String(initialFile.project_id) : "none"
+    );
+    setType(initialFile?.type ?? "Other");
+    setDriveUrl(initialFile?.drive_url ?? "");
+    setRepoUrl(initialFile?.repo_url ?? "");
+    setError(null);
+  }, [open, initialFile]);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
     if (!title.trim()) {
-      setError("Title is required.");
+      setError(t("Task name is required."));
       return;
     }
     if (!driveUrl.trim() && !repoUrl.trim()) {
-      setError("Provide at least a Google Drive link or a Git repository link.");
+      setError(t("Enter at least one document or Git repository link."));
       return;
     }
     setSubmitting(true);
     try {
-      await api.createFile({
+      const payload = {
         title: title.trim(),
+        matkul: matkul.trim() || null,
         project_id: projectId === "none" ? null : Number(projectId),
         type: type || null,
         drive_url: driveUrl.trim() || null,
         repo_url: repoUrl.trim() || null,
-      });
-      setTitle("");
-      setProjectId("none");
-      setType("Report");
-      setDriveUrl("");
-      setRepoUrl("");
+      };
+      if (initialFile) {
+        await api.updateFile(initialFile.id, payload);
+      } else {
+        await api.createFile(payload);
+        setTitle("");
+        setMatkul("");
+        setProjectId("none");
+        setType("Other");
+        setDriveUrl("");
+        setRepoUrl("");
+      }
       setOpen(false);
       await onCreated();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save vault link.");
+      setError(
+        err instanceof Error ? err.message : t("Failed to save Vault link.")
+      );
     } finally {
       setSubmitting(false);
     }
@@ -77,39 +115,53 @@ export function AddFileDialog({
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button size="sm">
-          <Plus className="size-4" />
-          <span>Add Vault Link</span>
-        </Button>
+        {trigger ?? (
+          <Button size="sm">
+            <Plus className="size-4" />
+            <span>{t("Add Vault Link")}</span>
+          </Button>
+        )}
       </DialogTrigger>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Save a link to the Project Vault</DialogTitle>
+          <DialogTitle>
+            {initialFile ? t("Edit Vault item") : t("Add link to Vault")}
+          </DialogTitle>
           <DialogDescription>
-            Store Google Drive files or Git repositories so teammates can find past work in seconds.
+            {t("Save assignments and material links so they are easy to find later.")}
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="space-y-1.5">
-            <Label htmlFor="file-title">Title</Label>
+            <Label htmlFor="file-title">{t("Assignment name / title")}</Label>
             <Input
               id="file-title"
-              placeholder="e.g., Final Demo Deck (Spring 2026)"
+              placeholder={t("e.g., PT 1 assignment")}
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               required
               autoFocus
             />
           </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="file-matkul">{t("Course (Matkul)")}</Label>
+            <Input
+              id="file-matkul"
+              placeholder={t("e.g., Management Information Systems")}
+              value={matkul}
+              onChange={(e) => setMatkul(e.target.value)}
+              maxLength={120}
+            />
+          </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
-              <Label htmlFor="file-project">Project</Label>
+              <Label htmlFor="file-project">{t("Project")}</Label>
               <Select value={projectId} onValueChange={setProjectId}>
                 <SelectTrigger id="file-project">
-                  <SelectValue placeholder="Optional project" />
+                  <SelectValue placeholder={t("Choose a project (optional)")} />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="none">General / Archived</SelectItem>
+                  <SelectItem value="none">{t("General / Archived")}</SelectItem>
                   {projects.map((p) => (
                     <SelectItem key={p.id} value={String(p.id)}>
                       {p.name}
@@ -119,15 +171,15 @@ export function AddFileDialog({
               </Select>
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="file-type">Type</Label>
+              <Label htmlFor="file-type">{t("Type")}</Label>
               <Select value={type} onValueChange={setType}>
                 <SelectTrigger id="file-type">
-                  <SelectValue placeholder="Select type" />
+                  <SelectValue placeholder={t("Choose a type")} />
                 </SelectTrigger>
                 <SelectContent>
-                  {FILE_TYPES.map((t) => (
-                    <SelectItem key={t} value={t}>
-                      {t}
+                  {FILE_TYPES.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {t(option.label)}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -135,17 +187,17 @@ export function AddFileDialog({
             </div>
           </div>
           <div className="space-y-1.5">
-            <Label htmlFor="file-drive">Google Drive URL</Label>
+            <Label htmlFor="file-drive">{t("Document or material link")}</Label>
             <Input
               id="file-drive"
               type="url"
-              placeholder="https://drive.google.com/..."
+              placeholder="https://..."
               value={driveUrl}
               onChange={(e) => setDriveUrl(e.target.value)}
             />
           </div>
           <div className="space-y-1.5">
-            <Label htmlFor="file-repo">Git Repository URL</Label>
+            <Label htmlFor="file-repo">{t("Git repository link (optional)")}</Label>
             <Input
               id="file-repo"
               type="url"
@@ -161,10 +213,14 @@ export function AddFileDialog({
           )}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setOpen(false)}>
-              Cancel
+              {t("Cancel")}
             </Button>
             <Button type="submit" disabled={submitting}>
-              {submitting ? "Saving..." : "Save link"}
+              {submitting
+                ? t("Saving...")
+                : initialFile
+                  ? t("Save changes")
+                  : t("Save link")}
             </Button>
           </DialogFooter>
         </form>

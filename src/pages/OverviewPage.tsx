@@ -1,436 +1,927 @@
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import {
   AlertTriangle,
-  ArrowRight,
-  CheckCircle2,
-  ExternalLink,
-  FolderKanban,
-  Hourglass,
-  ListTodo,
-  Trash2,
-  Users,
+  ArrowUpRight,
+  CalendarDays,
+  ChevronUp,
+  LifeBuoy,
+  Pause,
+  Play,
+  Plus,
+  Square,
+  UserPlus,
 } from "lucide-react";
 import { CreateProjectDialog } from "@/components/CreateProjectDialog";
 import { CreateTaskDialog } from "@/components/CreateTaskDialog";
-import { OverdueBadge, StaleBadge } from "@/components/OverdueBadge";
-import { ProgressBar } from "@/components/ProgressBar";
-import { StatusBadge } from "@/components/StatusBadge";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { InviteMemberDialog } from "@/components/InviteMemberDialog";
 import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
+  CountUp,
+  Digit,
+  E_INOUT,
+  E_OUT,
+  E_P4,
+  FernlyAvatar,
+  FernlyCard,
+  FernlyCardTitle,
+  Highlight,
+  Magnetic,
+  ViewHead,
+  cardV,
+  picoForId,
+  rowV,
+  tintForId,
+  useCountUp,
+} from "@/components/fernly/primitives";
 import type {
   Member,
   ProgressResponse,
   ProjectSummary,
   TaskItem,
 } from "@/lib/types";
-import { formatShortDate, getInitials, isSafeHttpUrl } from "@/lib/utils";
+import { useLanguage } from "@/lib/i18n";
+import { formatShortDate } from "@/lib/utils";
+
+export type AppTab =
+  | "overview"
+  | "my-tasks"
+  | "calendar"
+  | "projects"
+  | "team"
+  | "vault"
+  | "help"
+  | "settings";
+
+function StatCard({
+  title,
+  value,
+  note,
+  trend,
+  hero,
+  warn,
+  area,
+  onOpen,
+}: {
+  title: string;
+  value: number;
+  note: string;
+  trend?: string;
+  hero?: boolean;
+  warn?: boolean;
+  area: string;
+  onOpen: () => void;
+}) {
+  const { t } = useLanguage();
+  return (
+    <FernlyCard
+      as="article"
+      area={area}
+      lift
+      className={`flex min-h-[150px] flex-col xl:min-h-[164px] ${hero ? "fy-hero" : ""}`}
+    >
+      <div className="flex items-start justify-between gap-2.5">
+        <h2 className="text-[14.5px] font-medium tracking-[-0.015em] sm:text-[16.5px]">
+          {title}
+        </h2>
+        <button
+          type="button"
+          onClick={onOpen}
+          aria-label={t("Open {title}", { title })}
+          className={`fy-focus grid h-[30px] w-[30px] flex-none cursor-pointer place-items-center rounded-full transition-[transform,background-color,color] duration-300 hover:rotate-45 sm:h-[38px] sm:w-[38px] ${
+            hero
+              ? "bg-[#f1f8f3] text-[var(--fy-950)] hover:bg-[var(--fy-400)]"
+              : "shadow-[inset_0_0_0_1.5px_currentColor] hover:bg-foreground hover:text-card"
+          }`}
+        >
+          <ArrowUpRight className="h-4 w-4 sm:h-5 sm:w-5" />
+        </button>
+      </div>
+      <p className="mb-2 mt-auto pt-3 text-[40px] font-semibold leading-none tracking-[-0.04em] sm:text-[48px]">
+        <CountUp value={value} />
+      </p>
+      <p
+        className={`flex items-center gap-1.5 text-[11.5px] sm:text-[13px] ${
+          hero
+            ? "text-[#b9e6cb]"
+            : warn
+              ? "font-medium text-[var(--fy-rose)]"
+              : trend
+                ? "text-muted-foreground"
+                : "text-[var(--fy-text)]"
+        }`}
+      >
+        {trend ? (
+          <span className="inline-flex items-center gap-px rounded-[5px] px-1 text-[10.5px] leading-4 shadow-[inset_0_0_0_1px_currentColor]">
+            {trend}
+            <ChevronUp className="h-2.5 w-2.5" strokeWidth={2.6} />
+          </span>
+        ) : null}
+        <span className="truncate">{note}</span>
+      </p>
+    </FernlyCard>
+  );
+}
+
+const DAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const DAY_FULL = [
+  "Sunday",
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+];
+
+function AnalyticsBarsCard({ tasks }: { tasks: TaskItem[] }) {
+  const { t } = useLanguage();
+  const cardRef = useRef<HTMLElement | null>(null);
+  const barRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const tipRef = useRef<HTMLDivElement | null>(null);
+  const todayDow = new Date().getDay();
+  const [sel, setSel] = useState(todayDow);
+  const [pos, setPos] = useState({ x: 0, y: 0 });
+  const [ready, setReady] = useState(false);
+  const id = useId();
+
+  const bars = useMemo(() => {
+    const now = new Date();
+    now.setHours(12, 0, 0, 0);
+    const startOfWeek = new Date(now);
+    startOfWeek.setDate(now.getDate() - now.getDay());
+
+    const buckets = Array.from({ length: 7 }, (_, i) => {
+      const day = new Date(startOfWeek);
+      day.setDate(startOfWeek.getDate() + i);
+      const ymd = day.toISOString().slice(0, 10);
+      const dueCount = tasks.filter((t) => t.due_date?.slice(0, 10) === ymd).length;
+      const doneCount = tasks.filter(
+        (t) =>
+          t.status === "done" &&
+          (t.updated_at?.slice(0, 10) === ymd || t.due_date?.slice(0, 10) === ymd)
+      ).length;
+      const activeCount = tasks.filter(
+        (t) => t.updated_at?.slice(0, 10) === ymd && t.status !== "done"
+      ).length;
+      const weight = doneCount * 2 + activeCount + dueCount;
+      return { i, ymd, dueCount, doneCount, activeCount, weight };
+    });
+
+    const maxWeight = Math.max(1, ...buckets.map((b) => b.weight));
+    const hasWeekData = buckets.some((b) => b.weight > 0);
+
+    return buckets.map((b) => {
+      const isFuture = b.i > todayDow;
+      const isToday = b.i === todayDow;
+      const rawPct = hasWeekData
+        ? Math.max(b.weight > 0 ? 32 : 20, Math.round((b.weight / maxWeight) * 96))
+        : 0;
+
+      const kind: "plan" | "mid" | "light" | "dark" =
+        b.weight === 0 || isFuture
+          ? "plan"
+          : isToday
+            ? "dark"
+            : b.doneCount > 0
+              ? "mid"
+              : "light";
+
+      const tip =
+        b.weight === 0
+          ? hasWeekData
+            ? t("Open")
+            : t("No activity")
+          : b.doneCount > 0
+            ? `${b.doneCount} ${t("done")}`
+            : `${b.dueCount + b.activeCount} ${t("due")}`;
+
+      return {
+        d: t(DAY_LABELS[b.i]),
+        full: t(DAY_FULL[b.i]),
+        v: rawPct,
+        kind,
+        tip,
+        hasWeekData,
+      };
+    });
+  }, [tasks, todayDow, t]);
+
+  useLayoutEffect(() => {
+    const place = () => {
+      const c = cardRef.current;
+      const b = barRefs.current[sel];
+      const t = tipRef.current;
+      if (!c || !b || !t) return;
+      const cr = c.getBoundingClientRect();
+      const br = b.getBoundingClientRect();
+      setPos({
+        x: Math.max(
+          8,
+          Math.min(
+            cr.width - t.offsetWidth - 8,
+            br.left + br.width / 2 - cr.left - t.offsetWidth / 2
+          )
+        ),
+        y: br.top - cr.top - t.offsetHeight - 12,
+      });
+    };
+    place();
+    const c = cardRef.current;
+    if (!c) return;
+    const ro = new ResizeObserver(place);
+    ro.observe(c);
+    return () => ro.disconnect();
+  }, [sel, ready, bars]);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setReady(true), 600);
+    return () => window.clearTimeout(t);
+  }, []);
+
+  const current = bars[sel];
+
+  return (
+    <motion.section
+      ref={(el: HTMLElement | null) => {
+        cardRef.current = el;
+      }}
+      variants={cardV}
+      style={{ gridArea: "an" }}
+      aria-labelledby={`${id}-h`}
+      className="relative flex min-w-0 flex-col rounded-[20px] bg-card p-[18px] shadow-[var(--fy-shadow)] sm:p-5"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <FernlyCardTitle id={`${id}-h`}>{t("Weekly Task Activity")}</FernlyCardTitle>
+        <span className="text-xs text-muted-foreground">
+          {bars[0]?.hasWeekData ? t("This week") : t("Task cadence")}
+        </span>
+      </div>
+      <ol className="mt-8 grid min-h-[168px] flex-1 grid-cols-7 gap-2 sm:gap-3 xl:min-h-[150px]">
+        {bars.map((bar, i) => (
+          <li key={bar.full} className="grid min-w-0 grid-rows-[1fr_auto] gap-2.5">
+            <button
+              ref={(el) => {
+                barRefs.current[i] = el;
+              }}
+              type="button"
+              aria-label={`${bar.full}, ${bar.tip}`}
+              aria-pressed={sel === i}
+              onPointerEnter={() => setSel(i)}
+              onFocus={() => setSel(i)}
+              onClick={() => setSel(i)}
+              style={{ height: `${bar.v}%` }}
+              className="fy-focus relative min-h-10 w-full cursor-pointer self-end overflow-hidden rounded-full"
+            >
+              <motion.span
+                initial={{ y: "101%" }}
+                animate={{ y: "0%" }}
+                transition={{ duration: 0.85, ease: E_P4, delay: 0.25 + i * 0.05 }}
+                className={`absolute inset-0 rounded-[inherit] transition-[filter] hover:brightness-110 ${
+                  bar.kind === "plan"
+                    ? "fy-hatch"
+                    : bar.kind === "mid"
+                      ? "bg-[var(--fy-700)]"
+                      : bar.kind === "light"
+                        ? "bg-[var(--fy-400)]"
+                        : "bg-[var(--fy-strong)]"
+                }`}
+              />
+            </button>
+            <span
+              aria-hidden="true"
+              className={`text-center text-sm ${
+                sel === i ? "font-semibold text-foreground" : "text-[var(--fy-faint)]"
+              }`}
+            >
+              {bar.d}
+            </span>
+          </li>
+        ))}
+      </ol>
+      <motion.div
+        ref={tipRef}
+        aria-hidden="true"
+        initial={{ opacity: 0, scale: 0.8 }}
+        animate={{
+          x: pos.x,
+          y: pos.y,
+          opacity: ready ? 1 : 0,
+          scale: ready ? 1 : 0.8,
+        }}
+        transition={{
+          x: { duration: 0.35, ease: E_OUT },
+          y: { duration: 0.35, ease: E_OUT },
+          opacity: { duration: 0.25 },
+          scale: { type: "spring", bounce: 0, duration: 0.35 },
+        }}
+        className="fy-stem pointer-events-none absolute left-0 top-0 z-[2] whitespace-nowrap rounded-[7px] bg-card px-2 py-[3px] text-[11px] font-semibold shadow-[0_0_0_1px_var(--border),0_6px_16px_-8px_rgb(19_26_21/0.35)]"
+      >
+        {current.tip}
+      </motion.div>
+    </motion.section>
+  );
+}
+
+function ProgressGauge({
+  done,
+  doing,
+  todo,
+}: {
+  done: number;
+  doing: number;
+  todo: number;
+}) {
+  const { t } = useLanguage();
+  const raw = useId();
+  const pid = `fy-hatch-${raw.replace(/[^a-zA-Z0-9_-]/g, "")}`;
+  const total = done + doing + todo;
+  const share = (count: number) => (total ? (count / total) * 100 : 0);
+  const pct = useCountUp(total ? Math.round(share(done)) : 0, {
+    duration: 1.0,
+    delay: 0.3,
+  });
+
+  let at = 0;
+  const segs = (
+    [
+      { k: "done", val: done },
+      { k: "doing", val: doing },
+      { k: "todo", val: todo },
+    ] as const
+  ).map(({ k, val }) => {
+    const len = share(val);
+    const s = { k, len, off: -at };
+    at += len;
+    return s;
+  });
+
+  const stroke = {
+    done: "var(--fy-700)",
+    doing: "var(--fy-strong)",
+    todo: `url(#${pid})`,
+  };
+  const D = "M32 120a98 98 0 0 1 196 0";
+
+  return (
+    <div className="relative mx-auto mt-3 grid w-full max-w-[290px] flex-1 place-items-end">
+      <svg viewBox="0 0 260 142" className="h-auto w-full overflow-visible" aria-hidden="true">
+        <defs>
+          <pattern id={pid} patternUnits="userSpaceOnUse" width="8" height="8">
+            <rect width="8" height="8" style={{ fill: "var(--card)" }} />
+            <path
+              d="M-2 2l4-4M0 8l8-8M6 10l4-4"
+              style={{ stroke: "var(--fy-hatch)", strokeWidth: 2 }}
+            />
+          </pattern>
+        </defs>
+        <path
+          d={D}
+          pathLength={100}
+          fill="none"
+          strokeWidth={44}
+          strokeLinecap="round"
+          style={{ stroke: "var(--muted)" }}
+        />
+        {[...segs].reverse().map((s, i) => (
+          <motion.path
+            key={s.k}
+            d={D}
+            pathLength={100}
+            fill="none"
+            strokeWidth={44}
+            strokeLinecap="round"
+            style={{ stroke: stroke[s.k] }}
+            initial={{ strokeDasharray: "0 100", strokeDashoffset: 0, opacity: 0 }}
+            animate={{
+              strokeDasharray: `${s.len} 100`,
+              strokeDashoffset: s.off,
+              opacity: s.len < 0.5 ? 0 : 1,
+            }}
+            transition={{ duration: 1.0, ease: E_INOUT, delay: 0.25 + (2 - i) * 0.08 }}
+          />
+        ))}
+      </svg>
+      <p className="absolute inset-x-0 bottom-0 grid justify-items-center">
+        <span className="text-[42px] font-semibold leading-none tracking-[-0.05em] xl:text-[48px]">
+          {total === 0 ? "—" : `${Math.round(pct)}%`}
+        </span>
+        <span className="mt-1 text-[13px] text-muted-foreground">
+          {total === 0 ? t("No tasks yet") : t("Tasks Completed")}
+        </span>
+      </p>
+    </div>
+  );
+}
+
+const hms = (s: number) =>
+  [s / 3600, (s % 3600) / 60, s % 60]
+    .map((v) => String(Math.floor(v)).padStart(2, "0"))
+    .join(":");
 
 export function OverviewPage({
   me,
+  q,
   progress,
   projects,
   members,
   tasks,
+  elapsed,
+  running,
+  onTracker,
   onNavigate,
   onRefresh,
-  onDeleteTask,
 }: {
   me: Member;
+  q: string;
   progress: ProgressResponse;
   projects: ProjectSummary[];
   members: Member[];
   tasks: TaskItem[];
-  onNavigate: (tab: "overview" | "my-tasks" | "projects" | "team" | "vault" | "help") => void;
+  elapsed: number;
+  running: boolean;
+  onTracker: (action: "toggle" | "stop") => void;
+  onNavigate: (tab: AppTab) => void;
   onRefresh: () => Promise<void>;
-  onDeleteTask: (id: number) => Promise<void>;
 }) {
+  const { t, language } = useLanguage();
   const isPM = me.role === "pm";
+  const needle = q.trim().toLowerCase();
   const { summary } = progress;
-  const lateMembers = progress.members.filter((m) => m.overdue > 0);
-  const myTasks = tasks.filter((task) => task.assignee_ids.includes(me.id));
-  const myOpenTasks = myTasks.filter((task) => task.status !== "done");
-  const myDoneTasks = myTasks.filter((task) => task.status === "done").length;
-  const myOverdueTasks = myTasks.filter((task) => task.is_overdue);
-  const myStaleTasks = myTasks.filter((task) => task.is_stale);
-  const myCompletion = myTasks.length === 0
-    ? null
-    : Math.round((myDoneTasks / myTasks.length) * 100);
-  const attentionTasks = tasks
-    .filter((task) => task.status !== "done" && (isPM || task.assignee_ids.includes(me.id)))
-    .sort((a, b) => {
+
+  const doneCount = tasks.filter((t) => t.status === "done").length;
+  const doingCount = tasks.filter((t) => t.status === "doing").length;
+  const todoCount = tasks.filter((t) => t.status === "todo").length;
+
+  const myTasks = tasks.filter((t) => t.assignee_ids.includes(me.id));
+  const myOpenCount = myTasks.filter((t) => t.status !== "done").length;
+  const myDoneCount = myTasks.filter((t) => t.status === "done").length;
+  const myOverdueCount = myTasks.filter((t) => t.is_overdue).length;
+
+  const plist = projects.filter(
+    (p) =>
+      !needle ||
+      p.name.toLowerCase().includes(needle) ||
+      (p.semester ?? "").toLowerCase().includes(needle)
+  );
+
+  const memberList = progress.members.filter(
+    (m) =>
+      !needle ||
+      `${m.name} ${m.username ?? ""} ${m.open_tasks.map((t) => t.title).join(" ")}`
+        .toLowerCase()
+        .includes(needle)
+  );
+
+  const urgentTask = useMemo(() => {
+    const scope = isPM
+      ? tasks.filter((t) => t.status !== "done")
+      : myTasks.filter((t) => t.status !== "done");
+    return [...scope].sort((a, b) => {
       if (a.is_overdue !== b.is_overdue) return a.is_overdue ? -1 : 1;
       if (b.days_overdue !== a.days_overdue) return b.days_overdue - a.days_overdue;
       return (a.due_date ?? "9999-12-31").localeCompare(b.due_date ?? "9999-12-31");
-    })
-    .slice(0, 8);
+    })[0];
+  }, [isPM, tasks, myTasks]);
+
+  const digits = hms(elapsed).replace(/:/g, "").split("").map(Number);
+  const hasRunningProject = projects.some((project) => project.doing > 0);
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Welcome back, {me.name}</h1>
-          <p className="text-sm text-muted-foreground">
-            {isPM
-              ? "Here is the team workload, project progress, and work that needs your attention."
-              : "Here are your assignments, deadlines, and the latest team progress."}
-          </p>
-        </div>
+    <>
+      <ViewHead
+        title={t("Dashboard")}
+        sub={
+          isPM
+            ? t("Welcome back, {name}. Everything your team is shipping, in one calm place.", { name: me.name })
+            : t("Welcome back, {name}. Track your assignments, deadlines, and team progress.", { name: me.name })
+        }
+        id="fy-h-overview"
+      >
         {isPM ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <CreateProjectDialog triggerVariant="outline" onCreated={onRefresh} />
-            <CreateTaskDialog
-              projects={projects}
-              members={members}
-              triggerLabel="Add task"
+          <>
+            <CreateProjectDialog
               onCreated={onRefresh}
+              trigger={
+                <Magnetic className="fy-primary">
+                  <Plus className="h-5 w-5" />
+                  {t("Add Project")}
+                </Magnetic>
+              }
             />
-          </div>
+            <InviteMemberDialog
+              trigger={
+                <Magnetic className="fy-ghost">
+                  <UserPlus className="h-5 w-5" />
+                  {t("Invite Member")}
+                </Magnetic>
+              }
+            />
+          </>
         ) : (
-          <div className="flex flex-wrap items-center gap-2">
-            <Button variant="outline" onClick={() => onNavigate("my-tasks")}>
-              <ListTodo className="size-4" />
-              My tasks
-            </Button>
-            <Button onClick={() => onNavigate("help")}>
-              <Users className="size-4" />
-              Ask for help
-            </Button>
-          </div>
+          <>
+            <Magnetic className="fy-primary" onClick={() => onNavigate("my-tasks")}>
+              <CalendarDays className="h-5 w-5" />
+              {t("Open Tasks")}
+            </Magnetic>
+            <Magnetic className="fy-ghost" onClick={() => onNavigate("help")}>
+              <LifeBuoy className="h-5 w-5" />
+              {t("Ask for help")}
+            </Magnetic>
+          </>
         )}
-      </div>
+      </ViewHead>
 
-      {/* KPI Strip */}
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <Card className="gap-2 py-4">
-          <CardHeader className="pb-0">
-            <CardDescription className="flex items-center justify-between text-xs font-medium">
-              <span>{isPM ? "Team completion" : "Your completion"}</span>
-              <CheckCircle2 className="size-4 text-emerald-600" />
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-2">
-            <div className="text-2xl font-semibold tabular-nums">
-              {(isPM ? summary.percentage : myCompletion) === null
-                ? "—"
-                : `${isPM ? summary.percentage : myCompletion}%`}
-            </div>
-            <p className="text-xs text-muted-foreground tabular-nums">
-              {isPM
-                ? summary.total_tasks === 0
-                  ? "No tasks yet"
-                  : `${summary.done_tasks} of ${summary.total_tasks} tasks done`
-                : myTasks.length === 0
-                  ? "No tasks assigned yet"
-                  : `${myDoneTasks} of ${myTasks.length} assigned tasks done`}
-            </p>
-          </CardContent>
-        </Card>
+      <div className={`fy-grid${hasRunningProject ? "" : " fy-grid-no-activity"}`}>
+        <StatCard
+          area="s1"
+          hero
+          title={t("Total Projects")}
+          value={summary.total_projects}
+          trend={`${summary.total_members}`}
+          note={t("teammates active")}
+          onOpen={() => onNavigate("projects")}
+        />
+        <StatCard
+          area="s2"
+          title={t(isPM ? "Completed Tasks" : "Your Done Tasks")}
+          value={isPM ? summary.done_tasks : myDoneCount}
+          trend={
+            (isPM
+              ? summary.percentage
+              : myTasks.length
+                ? Math.round((myDoneCount / myTasks.length) * 100)
+                : null) !== null
+              ? `${
+                  isPM
+                    ? summary.percentage
+                    : Math.round((myDoneCount / myTasks.length) * 100)
+                }%`
+              : undefined
+          }
+          note={
+            (isPM ? summary.total_tasks : myTasks.length) === 0
+              ? t("No tasks yet")
+              : t("of assigned tasks")
+          }
+          onOpen={() => onNavigate("my-tasks")}
+        />
+        <StatCard
+          area="s3"
+          title={t(isPM ? "Open Tasks" : "Your Open Tasks")}
+          value={isPM ? summary.open_tasks : myOpenCount}
+          note={
+            summary.stale_tasks > 0
+              ? `${summary.stale_tasks} ${t("stale (3d+ idle)")}`
+              : t("Moving on track")
+          }
+          onOpen={() => onNavigate("my-tasks")}
+        />
+        <StatCard
+          area="s4"
+          title={t(isPM ? "Overdue Tasks" : "Your Overdue")}
+          value={isPM ? summary.overdue_tasks : myOverdueCount}
+          warn={(isPM ? summary.overdue_tasks : myOverdueCount) > 0}
+          note={
+            (isPM ? summary.overdue_tasks : myOverdueCount) > 0
+              ? isPM
+                ? t("{count} anggota terlambat", { count: summary.late_members })
+                : t("Needs attention")
+              : t("Everyone on schedule")
+          }
+          onOpen={() => onNavigate(isPM ? "team" : "my-tasks")}
+        />
 
-        <Card className="gap-2 py-4">
-          <CardHeader className="pb-0">
-            <CardDescription className="flex items-center justify-between text-xs font-medium">
-              <span>{isPM ? "Team overdue" : "Your overdue"}</span>
-              <AlertTriangle
-                className={
-                  (isPM ? summary.overdue_tasks : myOverdueTasks.length) > 0
-                    ? "size-4 text-rose-600"
-                    : "size-4 text-slate-400"
-                }
-              />
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-2">
-            <div className="text-2xl font-semibold tabular-nums">
-              {isPM ? summary.overdue_tasks : myOverdueTasks.length}
-            </div>
-            <p className="text-xs text-muted-foreground">
-              {isPM
-                ? summary.late_members === 0
-                  ? "Everyone is on schedule"
-                  : `${summary.late_members} teammate${summary.late_members > 1 ? "s" : ""} need attention`
-                : myOverdueTasks.length === 0
-                  ? "You are on schedule"
-                  : "Review the overdue items below"}
-            </p>
-          </CardContent>
-        </Card>
+        {hasRunningProject && <AnalyticsBarsCard tasks={tasks} />}
 
-        <Card className="gap-2 py-4">
-          <CardHeader className="pb-0">
-            <CardDescription className="flex items-center justify-between text-xs font-medium">
-              <span>{isPM ? "Team open tasks" : "Your open tasks"}</span>
-              <ListTodo className="size-4 text-indigo-600" />
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-2">
-            <div className="text-2xl font-semibold tabular-nums">
-              {isPM ? summary.open_tasks : myOpenTasks.length}
+        {/* Reminders / Urgent Next Deadline */}
+        <FernlyCard area={hasRunningProject ? "re" : "an"} className="flex flex-col" label={t("Next priority")}>
+          <FernlyCardTitle>{t("Reminders")}</FernlyCardTitle>
+          {urgentTask ? (
+            <>
+              <p
+                className={`mt-4 flex items-center gap-1.5 text-[12px] font-semibold uppercase tracking-[0.04em] ${
+                  urgentTask.is_overdue
+                    ? "text-[var(--fy-rose)]"
+                    : "text-[var(--fy-text)]"
+                }`}
+              >
+                {urgentTask.is_overdue ? (
+                  <>
+                    <AlertTriangle className="h-3.5 w-3.5" />
+                    {t("Overdue · {days}d late", { days: urgentTask.days_overdue })}
+                  </>
+                ) : (
+                  <span>{t("Up next")}</span>
+                )}
+              </p>
+              <p className="mt-1.5 text-[20px] font-semibold leading-[1.2] tracking-[-0.025em] text-[var(--fy-text)] xl:text-[21px]">
+                {urgentTask.title}
+              </p>
+              <p className="mb-5 mt-2 text-[13.5px] text-muted-foreground">
+                {urgentTask.project_name} · {t("Due")}{" "}
+                {urgentTask.due_date
+                  ? formatShortDate(urgentTask.due_date, language === "id" ? "id-ID" : "en-US")
+                  : t("No due date")}
+              </p>
+            </>
+          ) : (
+            <>
+              <p className="mt-5 text-[20px] font-semibold leading-[1.2] tracking-[-0.025em] text-[var(--fy-text)]">
+                {t("All caught up")}
+              </p>
+              <p className="mb-5 mt-2 text-[13.5px] text-muted-foreground">
+                {t("No urgent tasks waiting right now. Check the calendar for upcoming deadlines.")}
+              </p>
+            </>
+          )}
+          <button
+            type="button"
+            onClick={() => onNavigate(urgentTask ? "my-tasks" : "calendar")}
+            className="fy-primary fy-focus mt-auto inline-flex h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-full text-[15px] font-medium"
+          >
+            {urgentTask ? t("Open task board") : t("Open calendar")}
+            <ArrowUpRight className="h-4 w-4" />
+          </button>
+        </FernlyCard>
+
+        {/* Right rail: Projects list + Focus Tracker */}
+        <div className="fy-side">
+          <FernlyCard area="pr" className="fy-grow flex flex-col" label={t("Projects")}>
+            <div className="flex items-center justify-between gap-3">
+              <FernlyCardTitle>{t("Projects")}</FernlyCardTitle>
+              {isPM ? (
+                <CreateProjectDialog
+                  onCreated={onRefresh}
+                  trigger={
+                    <button
+                      type="button"
+                      className="fy-chip fy-focus inline-flex h-9 flex-none cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 text-sm font-medium transition-colors"
+                    >
+                      <Plus className="h-[15px] w-[15px]" strokeWidth={2} />
+                      {t("New")}
+                    </button>
+                  }
+                />
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onNavigate("projects")}
+                  className="fy-chip fy-focus inline-flex h-9 flex-none cursor-pointer items-center gap-1 whitespace-nowrap rounded-full px-3.5 text-sm font-medium transition-colors"
+                >
+                  {t("All")}
+                  <ArrowUpRight className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
-            <p className="text-xs text-muted-foreground flex items-center gap-1">
-              <Hourglass className="size-3 text-amber-600" />
-              <span className="tabular-nums">
-                {isPM ? summary.stale_tasks : myStaleTasks.length} stale (3d+ idle)
+            <ul className="fy-scroll mt-4 grid max-h-[250px] gap-3.5 overflow-y-auto overscroll-contain pr-1">
+              <AnimatePresence initial={false}>
+                {plist.map((p, i) => (
+                  <motion.li
+                    key={p.id}
+                    layout="position"
+                    custom={i}
+                    variants={rowV}
+                    exit={{ opacity: 0, x: 14, transition: { duration: 0.2 } }}
+                    className="flex items-center gap-3.5"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onNavigate("projects")}
+                      className="fy-focus -m-1 flex w-full cursor-pointer items-center gap-3.5 rounded-xl p-1 text-left transition-colors hover:bg-muted"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={`fy-pico fy-pico-${picoForId(p.id)}`}
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[15px] font-medium leading-[1.3]">
+                          <Highlight text={p.name} q={q} />
+                        </span>
+                        <span className="block text-xs text-[var(--fy-faint)]">
+                          {p.deadline
+                            ? `${t("Due")} ${formatShortDate(p.deadline, language === "id" ? "id-ID" : "en-US")}`
+                            : p.semester || t("No deadline")}
+                          {p.total > 0 && p.percentage !== null
+                            ? ` · ${p.percentage}%`
+                            : ` · ${t("No tasks yet")}`}
+                        </span>
+                      </span>
+                    </button>
+                  </motion.li>
+                ))}
+              </AnimatePresence>
+            </ul>
+            {plist.length === 0 ? (
+              <p className="mt-3 text-[13.5px] text-[var(--fy-faint)]">
+                {projects.length === 0
+                  ? t("No projects yet.")
+                  : t("No projects match your search.")}
+              </p>
+            ) : null}
+          </FernlyCard>
+
+          <motion.section
+            variants={cardV}
+            style={{ gridArea: "tr" }}
+            aria-label={t("Focus time tracker")}
+            className="fy-swirl flex min-h-[200px] flex-col rounded-[20px] p-[18px] shadow-[var(--fy-shadow)] sm:p-5"
+          >
+            <h2 className="text-[18px] font-medium tracking-[-0.02em]">
+              {t("Focus Tracker")}
+            </h2>
+            <p
+              role="timer"
+              aria-label={t("Tracked time {time}", { time: hms(elapsed) })}
+              className="mt-auto flex justify-center pt-3 text-center text-[40px] font-semibold tracking-[-0.02em] xl:text-[42px]"
+            >
+              <span aria-hidden="true" className="flex">
+                {digits.map((d, i) => (
+                  <span key={i} className="flex">
+                    {i === 2 || i === 4 ? (
+                      <span className="px-[0.02em]">:</span>
+                    ) : null}
+                    <Digit d={d} />
+                  </span>
+                ))}
               </span>
             </p>
-          </CardContent>
-        </Card>
-
-        <Card className="gap-2 py-4">
-          <CardHeader className="pb-0">
-            <CardDescription className="flex items-center justify-between text-xs font-medium">
-              <span>Projects</span>
-              <FolderKanban className="size-4 text-sky-600" />
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-2">
-            <div className="text-2xl font-semibold tabular-nums">
-              {summary.total_projects}
-            </div>
-            <p className="text-xs text-muted-foreground tabular-nums">
-              {isPM ? `${summary.total_members} teammates` : `${myTasks.length} tasks assigned to you`}
-            </p>
-          </CardContent>
-        </Card>
-      </div>
-
-      {/* Late Teammates Alert — find who is late in under 1 minute */}
-      {isPM && lateMembers.length > 0 ? (
-        <Card className="border-rose-200 bg-rose-50/50 py-4 gap-3">
-          <CardHeader className="pb-0">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <CardTitle className="flex items-center gap-2 text-sm text-rose-900">
-                <AlertTriangle className="size-4 text-rose-600" />
-                <span>
-                  Needs Attention: {lateMembers.length} teammate
-                  {lateMembers.length > 1 ? "s have" : " has"} overdue tasks
-                </span>
-              </CardTitle>
-              <Button
-                variant="outline"
-                size="sm"
-                className="border-rose-200 bg-white text-rose-800 hover:bg-rose-50"
-                onClick={() => onNavigate("team")}
+            <div className="mt-3 flex justify-center gap-3.5">
+              <motion.button
+                type="button"
+                whileHover={{ scale: 1.07 }}
+                whileTap={{ scale: 0.94 }}
+                onClick={() => onTracker("toggle")}
+                aria-label={t(running ? "Pause timer" : "Start timer")}
+                className="grid h-[50px] w-[50px] cursor-pointer place-items-center rounded-full bg-[#f1f8f3] text-[var(--fy-950)] outline-none focus-visible:shadow-[0_0_0_3px_var(--fy-deep),0_0_0_5px_#f1f8f3]"
               >
-                <Users className="size-3.5" />
-                <span>View Team</span>
-              </Button>
-            </div>
-          </CardHeader>
-          <CardContent>
-            <div className="flex flex-wrap gap-2">
-              {lateMembers.map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => onNavigate("team")}
-                  className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-left text-xs shadow-xs transition-colors hover:border-rose-300 hover:bg-rose-50"
-                >
-                  <Avatar className="size-6">
-                    <AvatarFallback className="bg-rose-100 text-rose-800 text-[10px]">
-                      {getInitials(m.name)}
-                    </AvatarFallback>
-                  </Avatar>
-                  <span className="font-medium text-foreground">{m.name}</span>
-                  <Badge variant="destructive" className="text-[11px] px-2 py-0">
-                    Overdue · {m.overdue}
-                  </Badge>
-                </button>
-              ))}
-            </div>
-          </CardContent>
-        </Card>
-      ) : isPM ? (
-        <Card className="border-emerald-200 bg-emerald-50/50 py-3.5">
-          <CardContent className="flex items-center justify-between gap-2 text-sm text-emerald-900">
-            <span className="flex items-center gap-2 font-medium">
-              <CheckCircle2 className="size-4 text-emerald-600" />
-              All clear — no overdue tasks across the team right now.
-            </span>
-          </CardContent>
-        </Card>
-      ) : null}
-
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
-        {/* Priority / Open Tasks Table */}
-        <Card className="xl:col-span-2 gap-3">
-          <CardHeader className="flex flex-row items-center justify-between gap-2 space-y-0">
-            <div>
-              <CardTitle className="text-base">
-                {isPM ? "Team task watchlist" : "Your tasks to focus on"}
-              </CardTitle>
-              <CardDescription>
-                {isPM
-                  ? "Open assignments are ordered by urgency so blockers are easy to spot."
-                  : "Your open assignments are ordered by urgency, with overdue work first."}
-              </CardDescription>
-            </div>
-            <Button variant="ghost" size="sm" onClick={() => onNavigate("my-tasks")}>
-              <span>My Tasks</span>
-              <ArrowRight className="size-3.5" />
-            </Button>
-          </CardHeader>
-          <CardContent className="px-0 pb-0">
-            {attentionTasks.length === 0 ? (
-              <div className="px-5 py-8 text-center text-sm text-muted-foreground">
-                {isPM
-                  ? "No open tasks right now. Everything assigned is done!"
-                  : myTasks.length === 0
-                    ? "No tasks assigned to you yet. Ask your PM if you are expecting work."
-                    : "Your assigned tasks are all done. Great work!"}
-              </div>
-            ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Task</TableHead>
-                    <TableHead>Owner</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead>Due</TableHead>
-                    {isPM && <TableHead className="w-12 text-right">Action</TableHead>}
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {attentionTasks.map((task) => (
-                    <TableRow key={task.id}>
-                      <TableCell>
-                        <div className="space-y-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-medium text-foreground">
-                              {task.title}
-                            </span>
-                            {isSafeHttpUrl(task.proof_url) && (
-                              <a
-                                href={task.proof_url!}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="inline-flex items-center gap-0.5 text-xs text-primary hover:underline"
-                              >
-                                Proof
-                                <ExternalLink className="size-3" />
-                              </a>
-                            )}
-                          </div>
-                          <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                            <span>{task.project_name}</span>
-                            {task.assignee_names.length > 1 && (
-                              <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
-                                Shared · {task.assignee_names.length}
-                              </Badge>
-                            )}
-                            <OverdueBadge
-                              isOverdue={task.is_overdue}
-                              daysOverdue={task.days_overdue}
-                            />
-                            <StaleBadge
-                              isStale={task.is_stale}
-                              daysSinceUpdate={task.days_since_update}
-                            />
-                          </div>
-                        </div>
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap">
-                        <div className="flex items-center gap-2">
-                          <Avatar className="size-6">
-                            <AvatarFallback className="text-[10px]">
-                              {getInitials(task.assignee_name)}
-                            </AvatarFallback>
-                          </Avatar>
-                          <span className="text-xs font-medium">
-                            {task.assignee_name}
-                          </span>
-                        </div>
-                      </TableCell>
-                      <TableCell>
-                        <StatusBadge status={task.status} />
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap text-xs tabular-nums text-muted-foreground">
-                        {formatShortDate(task.due_date)}
-                      </TableCell>
-                      {isPM && (
-                        <TableCell className="text-right">
-                          <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            aria-label={`Delete task ${task.title}`}
-                            className="text-muted-foreground hover:text-rose-600"
-                            onClick={() => onDeleteTask(task.id)}
-                          >
-                            <Trash2 className="size-3.5" />
-                          </Button>
-                        </TableCell>
-                      )}
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            )}
-          </CardContent>
-        </Card>
-
-        {/* Project Progress Cards */}
-        <Card className="gap-4">
-          <CardHeader className="flex flex-row items-center justify-between gap-2 space-y-0">
-            <div>
-              <CardTitle className="text-base">Project Progress</CardTitle>
-              <CardDescription>Updated live on every task change.</CardDescription>
-            </div>
-            <Button variant="ghost" size="sm" onClick={() => onNavigate("projects")}>
-              <span>All</span>
-              <ArrowRight className="size-3.5" />
-            </Button>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            {progress.projects.length === 0 ? (
-              <p className="py-6 text-center text-sm text-muted-foreground">
-                No projects yet.
-              </p>
-            ) : (
-              progress.projects.map((p) => (
-                <div
-                  key={p.id}
-                  className="space-y-2 rounded-lg border bg-slate-50/50 p-3.5"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-medium">{p.name}</p>
-                      <p className="text-xs text-muted-foreground">
-                        {p.semester || "No semester"} · Due{" "}
-                        {p.deadline ? formatShortDate(p.deadline) : "TBD"}
-                      </p>
-                    </div>
-                    {p.overdue > 0 && (
-                      <Badge variant="destructive" className="text-[11px]">
-                        Overdue · {p.overdue}
-                      </Badge>
+                <AnimatePresence mode="wait" initial={false}>
+                  <motion.span
+                    key={running ? "p" : "s"}
+                    initial={{ scale: 0.6, opacity: 0 }}
+                    animate={{ scale: 1, opacity: 1 }}
+                    exit={{ scale: 0.6, opacity: 0 }}
+                    transition={{ type: "spring", bounce: 0, duration: 0.35 }}
+                  >
+                    {running ? (
+                      <Pause className="h-5 w-5" fill="currentColor" strokeWidth={0} />
+                    ) : (
+                      <Play
+                        className="h-5 w-5 translate-x-px"
+                        fill="currentColor"
+                        strokeWidth={0}
+                      />
                     )}
-                  </div>
-                  <ProgressBar
-                    done={p.done}
-                    total={p.total}
-                    percentage={p.percentage}
-                    compact
-                  />
-                </div>
-              ))
+                  </motion.span>
+                </AnimatePresence>
+              </motion.button>
+              <motion.button
+                type="button"
+                whileHover={{ scale: 1.07 }}
+                whileTap={{ scale: 0.94 }}
+                onClick={() => onTracker("stop")}
+                aria-label={t("Stop and reset timer")}
+                className="grid h-[50px] w-[50px] cursor-pointer place-items-center rounded-full bg-[#d63a3a] text-[#f1f8f3] outline-none focus-visible:shadow-[0_0_0_3px_var(--fy-deep),0_0_0_5px_#f1f8f3]"
+              >
+                <Square className="h-[18px] w-[18px]" fill="currentColor" strokeWidth={0} />
+              </motion.button>
+            </div>
+          </motion.section>
+        </div>
+
+        {/* Team Collaboration */}
+        <FernlyCard area="tm" label={t("Team collaboration")}>
+          <div className="flex items-center justify-between gap-3">
+            <FernlyCardTitle>{t("Team Collaboration")}</FernlyCardTitle>
+            {isPM ? (
+              <CreateTaskDialog
+                projects={projects}
+                members={members}
+                onCreated={onRefresh}
+                trigger={
+                  <button
+                    type="button"
+                    disabled={projects.length === 0 || members.length === 0}
+                    className="fy-chip fy-focus inline-flex h-9 flex-none cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 text-sm font-medium transition-colors disabled:opacity-50"
+                  >
+                    <Plus className="h-[15px] w-[15px]" strokeWidth={2} />
+                    {t("Assign")}
+                  </button>
+                }
+              />
+            ) : (
+              <button
+                type="button"
+                onClick={() => onNavigate("team")}
+                className="fy-chip fy-focus inline-flex h-9 flex-none cursor-pointer items-center gap-1 whitespace-nowrap rounded-full px-3.5 text-sm font-medium transition-colors"
+              >
+                {t("Team")}
+                <ArrowUpRight className="h-3.5 w-3.5" />
+              </button>
             )}
-          </CardContent>
-        </Card>
+          </div>
+          <ul className="mt-4 grid gap-3">
+            <AnimatePresence initial={false}>
+              {memberList.slice(0, 5).map((m, i) => {
+                const state =
+                  m.overdue > 0
+                    ? "late"
+                    : m.total > 0 && m.done === m.total
+                      ? "done"
+                      : m.doing > 0
+                        ? "prog"
+                        : "pend";
+                const pillCls = {
+                  done: "text-[var(--fy-text)] bg-[var(--fy-soft)]",
+                  prog: "text-[var(--fy-amber)] bg-[var(--fy-amber-bg)]",
+                  pend: "text-muted-foreground bg-muted",
+                  late: "text-[var(--fy-rose)] bg-[var(--fy-rose-bg)]",
+                }[state];
+                const pillTxt = {
+                  done: t("Completed"),
+                  prog: t("In Progress"),
+                  pend: m.total === 0 ? t("No tasks") : t("To do"),
+                  late: t("Overdue · {count}", { count: m.overdue }),
+                }[state];
+                const activeTask = m.open_tasks[0]?.title;
+
+                return (
+                  <motion.li
+                    key={m.id}
+                    layout="position"
+                    custom={i + 2}
+                    variants={rowV}
+                    exit={{ opacity: 0, x: 14, transition: { duration: 0.2 } }}
+                    className="flex items-center gap-3.5"
+                  >
+                    <FernlyAvatar name={m.name} tint={tintForId(m.id)} size={42} />
+                    <span className="grid min-w-0 flex-1">
+                      <span className="truncate text-[15px] font-medium">
+                        <Highlight text={m.name} q={q} />
+                        {m.role === "pm" ? (
+                          <span className="ml-1.5 text-[11px] font-semibold text-[var(--fy-text)]">
+                            PM
+                          </span>
+                        ) : null}
+                      </span>
+                      <span className="truncate text-[12.5px] text-[var(--fy-faint)]">
+                        {activeTask ? (
+                          <>
+                            {t("Working on")}{" "}
+                            <b className="font-semibold text-foreground">{activeTask}</b>
+                          </>
+                        ) : m.total === 0 ? (
+                          t("No tasks assigned yet")
+                        ) : (
+                          t("Finished all {count} tasks", { count: m.total })
+                        )}
+                      </span>
+                    </span>
+                    <span
+                      className={`flex-none rounded-md px-2 py-0.5 text-[11px] font-medium shadow-[inset_0_0_0_1px_currentColor] ${pillCls}`}
+                    >
+                      {pillTxt}
+                    </span>
+                  </motion.li>
+                );
+              })}
+            </AnimatePresence>
+          </ul>
+          {memberList.length === 0 ? (
+            <p className="mt-3 text-[13.5px] text-[var(--fy-faint)]">
+              {t("No teammates match your search")}
+            </p>
+          ) : null}
+        </FernlyCard>
+
+        {/* Project Progress Gauge */}
+        <FernlyCard area="pg" className="flex flex-col" label={t("Project progress")}>
+          <FernlyCardTitle>{t("Project Progress")}</FernlyCardTitle>
+          <ProgressGauge done={doneCount} doing={doingCount} todo={todoCount} />
+          <ul className="mt-5 flex flex-wrap justify-center gap-x-4 gap-y-2 text-[13px] text-muted-foreground">
+            <li className="inline-flex items-center gap-2">
+              <span
+                aria-hidden="true"
+                className="h-3.5 w-3.5 rounded-full bg-[var(--fy-700)]"
+              />
+              {t("Done")} ({doneCount})
+            </li>
+            <li className="inline-flex items-center gap-2">
+              <span
+                aria-hidden="true"
+                className="h-3.5 w-3.5 rounded-full bg-[var(--fy-strong)]"
+              />
+              {t("Doing")} ({doingCount})
+            </li>
+            <li className="inline-flex items-center gap-2">
+              <span
+                aria-hidden="true"
+                className="fy-sw-hatch h-3.5 w-3.5 rounded-full"
+              />
+              {t("To do")} ({todoCount})
+            </li>
+          </ul>
+        </FernlyCard>
       </div>
-    </div>
+    </>
   );
 }

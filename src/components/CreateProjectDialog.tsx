@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import { Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -13,16 +13,20 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { api } from "@/lib/api";
+import { useLanguage } from "@/lib/i18n";
 
 export function CreateProjectDialog({
   onCreated,
   triggerVariant = "default",
   triggerLabel = "New Project",
+  trigger,
 }: {
   onCreated: () => Promise<void> | void;
   triggerVariant?: "default" | "outline" | "secondary";
   triggerLabel?: string;
+  trigger?: ReactNode;
 }) {
+  const { t } = useLanguage();
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const [semester, setSemester] = useState("");
@@ -34,7 +38,7 @@ export function CreateProjectDialog({
     e.preventDefault();
     setError(null);
     if (!name.trim()) {
-      setError("Please enter a project name.");
+      setError(t("Please enter a project name."));
       return;
     }
     setSubmitting(true);
@@ -50,7 +54,7 @@ export function CreateProjectDialog({
       setOpen(false);
       await onCreated();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to create project.");
+      setError(err instanceof Error ? err.message : t("Failed to create project."));
     } finally {
       setSubmitting(false);
     }
@@ -59,24 +63,26 @@ export function CreateProjectDialog({
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button variant={triggerVariant} size="sm">
-          <Plus className="size-4" />
-          <span>{triggerLabel}</span>
-        </Button>
+        {trigger ?? (
+          <Button variant={triggerVariant} size="sm">
+            <Plus className="size-4" />
+            <span>{t(triggerLabel)}</span>
+          </Button>
+        )}
       </DialogTrigger>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Create a new project</DialogTitle>
+          <DialogTitle>{t("Create a new project")}</DialogTitle>
           <DialogDescription>
-            Add a project with its semester and target deadline so tasks and vault links stay grouped.
+            {t("Add a project with its semester and target deadline so tasks and vault links stay grouped.")}
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="space-y-1.5">
-            <Label htmlFor="project-name">Project name</Label>
+            <Label htmlFor="project-name">{t("Project name")}</Label>
             <Input
               id="project-name"
-              placeholder="e.g., Capstone Web App"
+              placeholder={t("e.g., Capstone Web App")}
               value={name}
               onChange={(e) => setName(e.target.value)}
               required
@@ -85,16 +91,16 @@ export function CreateProjectDialog({
           </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
-              <Label htmlFor="project-semester">Semester</Label>
+              <Label htmlFor="project-semester">{t("Semester")}</Label>
               <Input
                 id="project-semester"
-                placeholder="e.g., Fall 2026"
+                placeholder={t("e.g., Fall 2026")}
                 value={semester}
                 onChange={(e) => setSemester(e.target.value)}
               />
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="project-deadline">Deadline</Label>
+              <Label htmlFor="project-deadline">{t("Deadline")}</Label>
               <Input
                 id="project-deadline"
                 type="date"
@@ -110,10 +116,10 @@ export function CreateProjectDialog({
           )}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setOpen(false)}>
-              Cancel
+              {t("Cancel")}
             </Button>
             <Button type="submit" disabled={submitting}>
-              {submitting ? "Creating..." : "Create project"}
+              {submitting ? t("Creating...") : t("Create project")}
             </Button>
           </DialogFooter>
         </form>

@@ -69,6 +69,7 @@ export interface FileRow {
   project_id: number | null;
   uploaded_by: number | null;
   title: string;
+  matkul: string | null;
   type: string | null;
   drive_url: string | null;
   repo_url: string | null;

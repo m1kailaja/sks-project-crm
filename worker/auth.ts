@@ -86,7 +86,7 @@ export const requireTeamMember: MiddlewareHandler<{
       `SELECT m.id, m.name, m.email, m.username, m.role, m.workspace_id
        FROM sessions s
        INNER JOIN members m ON m.id = s.member_id
-       WHERE s.token_hash = ? AND s.expires_at > ?`
+       WHERE s.token_hash = ? AND s.expires_at > ? AND m.is_active = 1`
     )
       .bind(tokenHash, new Date().toISOString())
       .first<Member>();
@@ -161,7 +161,7 @@ export const requireTeamMember: MiddlewareHandler<{
   }
 
   const member = await env.DB.prepare(
-    "SELECT id, name, email, username, role, workspace_id FROM members WHERE LOWER(email) = LOWER(?)"
+    "SELECT id, name, email, username, role, workspace_id FROM members WHERE LOWER(email) = LOWER(?) AND is_active = 1"
   )
     .bind(email)
     .first<Member>();

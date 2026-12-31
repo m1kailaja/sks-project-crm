@@ -24,6 +24,8 @@ import {
   helpRequestMessageSchema,
   parsePositiveIntId,
   usernameSchema,
+  updateMemberProfileSchema,
+  updateFileSchema,
   updateTaskSchema,
 } from "./validation.ts";
 import { z } from "zod";
@@ -267,7 +269,7 @@ publicApi.post("/auth/login", async (c) => {
   }
 
   const member = await c.env.DB.prepare(
-    "SELECT id, password_hash FROM members WHERE username = ? COLLATE NOCASE OR email = ? COLLATE NOCASE LIMIT 1"
+    "SELECT id, password_hash FROM members WHERE is_active = 1 AND (username = ? COLLATE NOCASE OR email = ? COLLATE NOCASE) LIMIT 1"
   )
     .bind(parsed.data.username, parsed.data.username)
     .first<{ id: number; password_hash: string | null }>();
@@ -477,7 +479,7 @@ api.post("/members/:id/password-reset", requirePM, async (c) => {
   if (!id) return c.json({ error: "Invalid member id" }, 400);
   const currentMember = c.get("member");
   const target = await c.env.DB.prepare(
-    "SELECT id, username, email FROM members WHERE id = ? AND workspace_id = ?"
+    "SELECT id, username, email FROM members WHERE id = ? AND workspace_id = ? AND is_active = 1"
   )
     .bind(id, currentMember.workspace_id)
     .first<{ id: number; username: string | null; email: string }>();
@@ -512,7 +514,7 @@ api.get("/me", async (c) => {
   };
   if (authMode === "dev") {
     const rows = await c.env.DB.prepare(
-      "SELECT id, name, email, username, role, workspace_id FROM members WHERE workspace_id = ? ORDER BY CASE WHEN role = 'pm' THEN 0 ELSE 1 END, name ASC"
+      "SELECT id, name, email, username, role, workspace_id FROM members WHERE workspace_id = ? AND is_active = 1 ORDER BY CASE WHEN role = 'pm' THEN 0 ELSE 1 END, name ASC"
     ).bind(member.workspace_id).all<Member>();
     extra.devMembers = rows.results;
   }
@@ -524,7 +526,7 @@ api.get("/me", async (c) => {
 api.get("/members", async (c) => {
   const member = c.get("member");
   const rows = await c.env.DB.prepare(
-    "SELECT id, name, email, username, role, workspace_id FROM members WHERE workspace_id = ? ORDER BY CASE WHEN role = 'pm' THEN 0 ELSE 1 END, name ASC"
+    "SELECT id, name, email, username, role, workspace_id FROM members WHERE workspace_id = ? AND is_active = 1 ORDER BY CASE WHEN role = 'pm' THEN 0 ELSE 1 END, name ASC"
   ).bind(member.workspace_id).all<Member>();
   return c.json({ members: rows.results });
 });
@@ -539,7 +541,7 @@ api.patch("/members/:id/role", requirePM, async (c) => {
 
   const currentMember = c.get("member");
   const target = await c.env.DB.prepare(
-    "SELECT id, name, email, username, role, workspace_id FROM members WHERE id = ? AND workspace_id = ?"
+    "SELECT id, name, email, username, role, workspace_id FROM members WHERE id = ? AND workspace_id = ? AND is_active = 1"
   )
     .bind(id, currentMember.workspace_id)
     .first<Member>();
@@ -549,7 +551,8 @@ api.patch("/members/:id/role", requirePM, async (c) => {
     const result = await c.env.DB.prepare(
       `UPDATE members SET role = 'member'
        WHERE id = ? AND workspace_id = ? AND role = 'pm'
-         AND (SELECT COUNT(*) FROM members WHERE workspace_id = ? AND role = 'pm') > 1`
+         AND is_active = 1
+         AND (SELECT COUNT(*) FROM members WHERE workspace_id = ? AND role = 'pm' AND is_active = 1) > 1`
     )
       .bind(id, currentMember.workspace_id, currentMember.workspace_id)
       .run();
@@ -557,17 +560,110 @@ api.patch("/members/:id/role", requirePM, async (c) => {
       return c.json({ error: "The workspace must keep at least one PM." }, 409);
     }
   } else {
-    await c.env.DB.prepare("UPDATE members SET role = ? WHERE id = ? AND workspace_id = ?")
+    await c.env.DB.prepare("UPDATE members SET role = ? WHERE id = ? AND workspace_id = ? AND is_active = 1")
       .bind(parsed.data.role, id, currentMember.workspace_id)
       .run();
   }
 
   const updated = await c.env.DB.prepare(
-    "SELECT id, name, email, username, role, workspace_id FROM members WHERE id = ? AND workspace_id = ?"
+    "SELECT id, name, email, username, role, workspace_id FROM members WHERE id = ? AND workspace_id = ? AND is_active = 1"
   )
     .bind(id, currentMember.workspace_id)
     .first<Member>();
   return c.json({ member: updated });
+});
+
+api.patch("/members/:id", requirePM, async (c) => {
+  const id = parsePositiveIntId(c.req.param("id"));
+  if (!id) return c.json({ error: "Invalid member id" }, 400);
+  const parsed = updateMemberProfileSchema.safeParse(
+    await c.req.json().catch(() => null)
+  );
+  if (!parsed.success) {
+    return c.json(
+      { error: parsed.error.issues[0]?.message ?? "Invalid member profile." },
+      400
+    );
+  }
+
+  const currentMember = c.get("member");
+  const target = await c.env.DB.prepare(
+    "SELECT id FROM members WHERE id = ? AND workspace_id = ? AND is_active = 1"
+  )
+    .bind(id, currentMember.workspace_id)
+    .first<{ id: number }>();
+  if (!target) return c.json({ error: "Member not found." }, 404);
+
+  const conflict = await c.env.DB.prepare(
+    `SELECT id FROM members
+     WHERE username = ? COLLATE NOCASE AND id != ?
+     UNION ALL
+     SELECT 0 AS id FROM member_invites WHERE username = ? COLLATE NOCASE
+     LIMIT 1`
+  )
+    .bind(parsed.data.username, id, parsed.data.username)
+    .first<{ id: number }>();
+  if (conflict) return c.json({ error: "That username is already in use." }, 409);
+
+  try {
+    await c.env.DB.prepare(
+      "UPDATE members SET name = ?, username = ? WHERE id = ? AND workspace_id = ? AND is_active = 1"
+    )
+      .bind(parsed.data.name, parsed.data.username, id, currentMember.workspace_id)
+      .run();
+  } catch (error) {
+    if (error instanceof Error && /unique constraint/i.test(error.message)) {
+      return c.json({ error: "That username is already in use." }, 409);
+    }
+    throw error;
+  }
+
+  const updated = await c.env.DB.prepare(
+    "SELECT id, name, email, username, role, workspace_id FROM members WHERE id = ? AND workspace_id = ? AND is_active = 1"
+  )
+    .bind(id, currentMember.workspace_id)
+    .first<Member>();
+  return c.json({ member: updated });
+});
+
+api.delete("/members/:id", requirePM, async (c) => {
+  const id = parsePositiveIntId(c.req.param("id"));
+  if (!id) return c.json({ error: "Invalid member id" }, 400);
+
+  const currentMember = c.get("member");
+  if (id === currentMember.id) {
+    return c.json({ error: "You cannot remove your own account." }, 409);
+  }
+
+  const target = await c.env.DB.prepare(
+    "SELECT id, role FROM members WHERE id = ? AND workspace_id = ? AND is_active = 1"
+  )
+    .bind(id, currentMember.workspace_id)
+    .first<{ id: number; role: "pm" | "member" }>();
+  if (!target) return c.json({ error: "Member not found." }, 404);
+
+  const result = await c.env.DB.prepare(
+    `UPDATE members SET is_active = 0
+     WHERE id = ? AND workspace_id = ? AND is_active = 1
+       AND (role != 'pm' OR (
+         SELECT COUNT(*) FROM members
+         WHERE workspace_id = ? AND role = 'pm' AND is_active = 1
+       ) > 1)`
+  )
+    .bind(id, currentMember.workspace_id, currentMember.workspace_id)
+    .run();
+  if (!result.meta.changes) {
+    if (target.role === "pm") {
+      return c.json({ error: "The workspace must keep at least one active PM." }, 409);
+    }
+    return c.json({ error: "Member is already inactive." }, 409);
+  }
+
+  await c.env.DB.batch([
+    c.env.DB.prepare("DELETE FROM sessions WHERE member_id = ?").bind(id),
+    c.env.DB.prepare("DELETE FROM password_resets WHERE member_id = ?").bind(id),
+  ]);
+  return c.json({ removed: true, id });
 });
 
 api.get("/help-requests", async (c) => {
@@ -623,7 +719,7 @@ api.post("/help-requests", async (c) => {
   }
 
   const recipient = await c.env.DB.prepare(
-    "SELECT id FROM members WHERE id = ? AND workspace_id = ?"
+    "SELECT id FROM members WHERE id = ? AND workspace_id = ? AND is_active = 1"
   )
     .bind(parsed.data.recipient_id, member.workspace_id)
     .first<{ id: number }>();
@@ -940,7 +1036,7 @@ api.post("/tasks", requirePM, async (c) => {
 
   const assigneePlaceholders = assignee_ids.map(() => "?").join(", ");
   const assignees = await c.env.DB.prepare(
-    `SELECT id FROM members WHERE workspace_id = ? AND id IN (${assigneePlaceholders})`
+    `SELECT id FROM members WHERE workspace_id = ? AND is_active = 1 AND id IN (${assigneePlaceholders})`
   )
     .bind(member.workspace_id, ...assignee_ids)
     .all<{ id: number }>();
@@ -1075,7 +1171,7 @@ api.patch("/tasks/:id", async (c) => {
   ) {
     const placeholders = nextAssigneeIds.map(() => "?").join(", ");
     const targetMembers = await c.env.DB.prepare(
-      `SELECT id FROM members WHERE workspace_id = ? AND id IN (${placeholders})`
+      `SELECT id FROM members WHERE workspace_id = ? AND is_active = 1 AND id IN (${placeholders})`
     )
       .bind(member.workspace_id, ...nextAssigneeIds)
       .all<{ id: number }>();
@@ -1155,7 +1251,7 @@ api.get("/progress", async (c) => {
   const member = c.get("member");
   const [membersRes, projectsRes, tasksRes] = await Promise.all([
     c.env.DB.prepare(
-      "SELECT id, name, email, username, role, workspace_id FROM members WHERE workspace_id = ? ORDER BY CASE WHEN role = 'pm' THEN 0 ELSE 1 END, name ASC"
+      "SELECT id, name, email, username, role, workspace_id FROM members WHERE workspace_id = ? AND is_active = 1 ORDER BY CASE WHEN role = 'pm' THEN 0 ELSE 1 END, name ASC"
     ).bind(member.workspace_id).all<Member>(),
     c.env.DB.prepare(
       "SELECT id, name, semester, deadline FROM projects WHERE workspace_id = ? ORDER BY COALESCE(deadline, '9999-12-31') ASC, id DESC"
@@ -1263,6 +1359,42 @@ api.get("/progress", async (c) => {
 });
 
 // GET /api/files (search by q, filter by project_id and type)
+function normalizeFileSearchValue(value: string | null | undefined): string {
+  return (value ?? "")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
+}
+
+function scoreFileSearch(file: FileRow, query: string): number {
+  const queryValue = normalizeFileSearchValue(query);
+  if (!queryValue) return 0;
+  const fields = [
+    file.title,
+    file.matkul,
+    file.type,
+    file.project_name,
+    file.project_semester,
+    file.uploaded_by_name,
+    file.drive_url,
+    file.repo_url,
+  ];
+  const values = fields.map((field) => normalizeFileSearchValue(field));
+  if (values.some((value) => value === queryValue)) return 100;
+  if (values.some((value) => value.startsWith(queryValue))) return 80;
+  if (values.some((value) => value.includes(queryValue))) return 60;
+
+  const queryTokens = query.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  const words = fields.flatMap((field) =>
+    (field ?? "").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
+  );
+  if (queryTokens.length && queryTokens.every((token) => words.some((word) => word.startsWith(token)))) {
+    return 40;
+  }
+  return 0;
+}
+
 api.get("/files", async (c) => {
   const member = c.get("member");
   const q = c.req.query("q")?.trim() ?? "";
@@ -1288,22 +1420,6 @@ api.get("/files", async (c) => {
     params.push(typeParam);
   }
 
-  if (q) {
-    const like = `%${q.toLowerCase()}%`;
-    conditions.push(
-      `(
-        LOWER(f.title) LIKE ?
-        OR LOWER(COALESCE(f.type, '')) LIKE ?
-        OR LOWER(COALESCE(p.name, '')) LIKE ?
-        OR LOWER(COALESCE(p.semester, '')) LIKE ?
-        OR LOWER(COALESCE(m.name, '')) LIKE ?
-        OR LOWER(COALESCE(f.drive_url, '')) LIKE ?
-        OR LOWER(COALESCE(f.repo_url, '')) LIKE ?
-      )`
-    );
-    params.push(like, like, like, like, like, like, like);
-  }
-
   const whereClause =
     conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
 
@@ -1313,6 +1429,7 @@ api.get("/files", async (c) => {
       f.project_id,
       f.uploaded_by,
       f.title,
+      f.matkul,
       f.type,
       f.drive_url,
       f.repo_url,
@@ -1330,7 +1447,13 @@ api.get("/files", async (c) => {
     .bind(...params)
     .all<FileRow>();
 
-  return c.json({ files: res.results });
+  if (!q) return c.json({ files: res.results });
+  const files = res.results
+    .map((file) => ({ file, score: scoreFileSearch(file, q) }))
+    .filter((result) => result.score > 0)
+    .sort((a, b) => b.score - a.score || b.file.id - a.file.id)
+    .map((result) => result.file);
+  return c.json({ files });
 });
 
 // POST /api/files (Any team member)
@@ -1351,6 +1474,7 @@ api.post("/files", async (c) => {
   const {
     project_id = null,
     title,
+    matkul = null,
     type = null,
     drive_url = null,
     repo_url = null,
@@ -1368,12 +1492,13 @@ api.post("/files", async (c) => {
   }
 
   const result = await c.env.DB.prepare(
-    "INSERT INTO files (project_id, uploaded_by, title, type, drive_url, repo_url, workspace_id) VALUES (?, ?, ?, ?, ?, ?, ?)"
+    "INSERT INTO files (project_id, uploaded_by, title, matkul, type, drive_url, repo_url, workspace_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
   )
     .bind(
       project_id ?? null,
       member.id,
       title,
+      matkul ?? null,
       type ?? null,
       drive_url ?? null,
       repo_url ?? null,
@@ -1383,7 +1508,7 @@ api.post("/files", async (c) => {
 
   const created = await c.env.DB.prepare(
     `SELECT
-      f.id, f.project_id, f.uploaded_by, f.title, f.type, f.drive_url, f.repo_url,
+      f.id, f.project_id, f.uploaded_by, f.title, f.matkul, f.type, f.drive_url, f.repo_url,
       p.name AS project_name, p.semester AS project_semester,
       m.name AS uploaded_by_name
      FROM files f
@@ -1395,6 +1520,95 @@ api.post("/files", async (c) => {
     .first<FileRow>();
 
   return c.json({ file: created }, 201);
+});
+
+// PATCH /api/files/:id (PM only)
+api.patch("/files/:id", requirePM, async (c) => {
+  const member = c.get("member");
+  const id = parsePositiveIntId(c.req.param("id"));
+  if (!id) {
+    return c.json({ error: "Invalid file id" }, 400);
+  }
+
+  const body = await c.req.json().catch(() => null);
+  const parsed = updateFileSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      {
+        error: parsed.error.issues[0]?.message ?? "Invalid vault entry update",
+        issues: parsed.error.issues,
+      },
+      400
+    );
+  }
+
+  const existing = await c.env.DB.prepare(
+    "SELECT id, project_id, title, matkul, type, drive_url, repo_url FROM files WHERE id = ? AND workspace_id = ?"
+  )
+    .bind(id, member.workspace_id)
+    .first<FileRow>();
+  if (!existing) {
+    return c.json({ error: "Vault entry not found" }, 404);
+  }
+
+  const updates = parsed.data;
+  const projectId =
+    updates.project_id !== undefined ? updates.project_id : existing.project_id;
+  const title = updates.title !== undefined ? updates.title : existing.title;
+  const matkul = updates.matkul !== undefined ? updates.matkul : existing.matkul;
+  const type = updates.type !== undefined ? updates.type : existing.type;
+  const driveUrl =
+    updates.drive_url !== undefined ? updates.drive_url : existing.drive_url;
+  const repoUrl =
+    updates.repo_url !== undefined ? updates.repo_url : existing.repo_url;
+
+  if (!driveUrl && !repoUrl) {
+    return c.json(
+      { error: "Simpan minimal satu tautan dokumen atau Git." },
+      400
+    );
+  }
+
+  if (projectId !== null) {
+    const project = await c.env.DB.prepare(
+      "SELECT id FROM projects WHERE id = ? AND workspace_id = ?"
+    )
+      .bind(projectId, member.workspace_id)
+      .first<{ id: number }>();
+    if (!project) {
+      return c.json({ error: "Project not found" }, 404);
+    }
+  }
+
+  await c.env.DB.prepare(
+    "UPDATE files SET project_id = ?, title = ?, matkul = ?, type = ?, drive_url = ?, repo_url = ? WHERE id = ? AND workspace_id = ?"
+  )
+    .bind(
+      projectId,
+      title,
+      matkul,
+      type,
+      driveUrl,
+      repoUrl,
+      id,
+      member.workspace_id
+    )
+    .run();
+
+  const updated = await c.env.DB.prepare(
+    `SELECT
+      f.id, f.project_id, f.uploaded_by, f.title, f.matkul, f.type, f.drive_url, f.repo_url,
+      p.name AS project_name, p.semester AS project_semester,
+      m.name AS uploaded_by_name
+     FROM files f
+     LEFT JOIN projects p ON p.id = f.project_id
+     LEFT JOIN members m ON m.id = f.uploaded_by
+     WHERE f.id = ? AND f.workspace_id = ?`
+  )
+    .bind(id, member.workspace_id)
+    .first<FileRow>();
+
+  return c.json({ file: updated });
 });
 
 // DELETE /api/files/:id (PM only)
