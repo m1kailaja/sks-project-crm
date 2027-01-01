@@ -682,7 +682,7 @@ function AlertTray({
                   </b>
                   {task.workspace_name && (
                     <span className="block truncate text-xs font-semibold text-[var(--fy-700)]">
-                      {task.workspace_name} (#{task.workspace_id})
+                      {task.workspace_name}
                     </span>
                   )}
                   <span className="block text-xs text-muted-foreground">

@@ -265,7 +265,7 @@ export function VaultPage({
                       .filter((workspace) => !workspace.archived_at || workspace.vault_file_count > 0)
                       .map((workspace) => (
                       <SelectItem key={workspace.id} value={String(workspace.id)}>
-                        {workspace.name} (#{workspace.id})
+                        {workspace.name}
                         {workspace.has_system_admin === 1 ? ` · ${t("Miki's admin group")}` : ""}
                         {workspace.archived_at ? ` (${t("Archived")})` : ""}
                       </SelectItem>
@@ -404,7 +404,7 @@ export function VaultPage({
                     )}
                     {isSystemAdmin && file.workspace_name && (
                     <Badge variant="outline" className="rounded-full text-[11px]">
-                      {file.workspace_name}{file.workspace_id ? ` (#${file.workspace_id})` : ""}
+                      {file.workspace_name}
                     </Badge>
                     )}
                   </div>

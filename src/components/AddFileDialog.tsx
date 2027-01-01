@@ -216,7 +216,7 @@ export function AddFileDialog({
                   )}
                   {adminWorkspaces.map((workspace) => (
                     <SelectItem key={workspace.id} value={String(workspace.id)}>
-                      {workspace.name} (#{workspace.id})
+                      {workspace.name}
                       {workspace.has_system_admin === 1 ? ` · ${t("Miki's admin group")}` : ""}
                       {workspace.archived_at ? ` (${t("Archived")})` : ""}
                     </SelectItem>

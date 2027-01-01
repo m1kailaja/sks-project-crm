@@ -162,9 +162,12 @@ tests/          API and permission tests
 ## Security notes
 
 - Passwords are stored as salted PBKDF2-SHA-256 hashes.
+- Five consecutive incorrect password attempts for the same username and client IP trigger a three-minute sign-in lockout.
 - Session tokens are random, stored hashed, and sent in HttpOnly cookies.
 - Invite and reset codes are one-time, expiring links; share them privately.
 - API routes enforce workspace boundaries and role checks in the Worker.
+- Worker responses include a restrictive Content Security Policy and browser security headers; keep production traffic on HTTPS.
 - System-owner workspace creation is enforced in the Worker, not only hidden in the UI.
 - Help-request access is limited to the requester and recipient.
 - The development auth bypass must remain off in production.
+- Keep `BOOTSTRAP_KEY` and VAPID private keys in Cloudflare Worker secrets, never in source control or public `[vars]`. A free Cloudflare deployment does not by itself guarantee security; review Cloudflare account access, deployed secrets, and D1 migrations before launch.

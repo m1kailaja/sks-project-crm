@@ -492,7 +492,7 @@ export function OverviewPage({
         id: `task-${task.id}`,
         title: task.title,
         subtitle: task.workspace_name
-          ? `${task.project_name} · ${task.workspace_name} (#${task.workspace_id})`
+          ? `${task.project_name} · ${task.workspace_name}`
           : task.project_name,
         target: "my-tasks" as const,
       })),
@@ -502,7 +502,7 @@ export function OverviewPage({
         id: `project-${project.id}`,
         title: project.name,
         subtitle: project.workspace_name
-          ? `${t("Project deadline")} · ${project.workspace_name} (#${project.workspace_id})`
+          ? `${t("Project deadline")} · ${project.workspace_name}`
           : t("Project deadline"),
         target: "projects" as const,
       })),
@@ -576,7 +576,7 @@ export function OverviewPage({
               <SelectItem value="all">{t("General — all active groups")}</SelectItem>
               {dashboardWorkspaces.map((workspace) => (
                 <SelectItem key={workspace.id} value={String(workspace.id)}>
-                  {workspace.name} (#{workspace.id})
+                  {workspace.name}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -724,7 +724,7 @@ export function OverviewPage({
               <p className="mb-5 mt-2 text-[13.5px] text-muted-foreground">
                 {urgentTask.project_name}
                 {isSystemAdmin && dashboardWorkspaceId === "all" && urgentTask.workspace_name
-                  ? ` · ${urgentTask.workspace_name} (#${urgentTask.workspace_id})`
+                  ? ` · ${urgentTask.workspace_name}`
                   : ""}
                 {" · "}{t("Due")}{" "}
                 {urgentTask.due_date
@@ -773,7 +773,7 @@ export function OverviewPage({
                         <span className="mt-0.5 block text-xs text-muted-foreground">
                           {classItem.start_time} WIB
                           {isSystemAdmin && dashboardWorkspaceId === "all" && classItem.workspace_name
-                            ? ` · ${classItem.workspace_name} (#${classItem.workspace_id})`
+                            ? ` · ${classItem.workspace_name}`
                             : ""}
                         </span>
                       </button>
@@ -868,7 +868,7 @@ export function OverviewPage({
                         </span>
                         {isSystemAdmin && dashboardWorkspaceId === "all" && p.workspace_name && (
                           <span className="mt-0.5 block truncate text-[11px] font-semibold text-[var(--fy-700)]">
-                            {p.workspace_name} (#{p.workspace_id})
+                            {p.workspace_name}
                           </span>
                         )}
                         <span className="block text-xs text-[var(--fy-faint)]">
@@ -1038,7 +1038,7 @@ export function OverviewPage({
                         ) : null}
                         {isSystemAdmin && dashboardWorkspaceId === "all" && m.workspace_name && (
                           <span className="ml-1.5 text-[11px] font-semibold text-[var(--fy-700)]">
-                            · {m.workspace_name} (#{m.workspace_id})
+                            · {m.workspace_name}
                           </span>
                         )}
                       </span>

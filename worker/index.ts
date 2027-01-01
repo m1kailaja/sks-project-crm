@@ -44,6 +44,21 @@ import { buildPushPayload, type PushSubscription, type VapidKeys } from "@block6
 
 export const app = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 
+app.use("*", async (c, next) => {
+  await next();
+  c.header(
+    "Content-Security-Policy",
+    "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' https:"
+  );
+  c.header("X-Content-Type-Options", "nosniff");
+  c.header("X-Frame-Options", "DENY");
+  c.header("Referrer-Policy", "strict-origin-when-cross-origin");
+  c.header("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  if (new URL(c.req.url).protocol === "https:") {
+    c.header("Strict-Transport-Security", "max-age=31536000");
+  }
+});
+
 app.use(
   "/api/*",
   cors({
@@ -208,7 +223,7 @@ const registerSchema = z.object({
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7;
 const LOGIN_ATTEMPT_LIMIT = 5;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
-const LOGIN_BLOCK_MS = 10 * 60 * 1000;
+const LOGIN_BLOCK_MS = 3 * 60 * 1000;
 let dummyPasswordHash: Promise<string> | null = null;
 
 function sessionCookie(token: string, requestUrl: string): string {

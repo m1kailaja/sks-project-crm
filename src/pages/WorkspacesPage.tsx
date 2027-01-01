@@ -137,8 +137,8 @@ export function WorkspacesPage({
   async function handleDeleteArchivedVault(workspace: Workspace) {
     if (workspace.vault_file_count < 1) return;
     const confirmed = window.confirm(t(
-      'Permanently delete all {count} Vault entries from archived group "{name}" (#{id})? This cannot be undone. Projects, tasks, accounts, and the original files in Drive or Git will remain.',
-      { count: workspace.vault_file_count, name: workspace.name, id: workspace.id }
+      'Permanently delete all {count} Vault entries from archived group "{name}"? This cannot be undone. Projects, tasks, accounts, and the original files in Drive or Git will remain.',
+      { count: workspace.vault_file_count, name: workspace.name }
     ));
     if (!confirmed) return;
     setError(null);
@@ -148,12 +148,11 @@ export function WorkspacesPage({
       const result = await api.deleteAdminArchivedWorkspaceVault(workspace.id);
       setNotice(
         t(
-          '{count} Vault {entries} deleted from "{name}" (#{id}). The group and its other data remain.',
+          '{count} Vault {entries} deleted from "{name}". The group and its other data remain.',
           {
             count: result.deleted_count,
             entries: t(result.deleted_count === 1 ? "entry" : "entries"),
             name: workspace.name,
-            id: workspace.id,
           }
         )
       );
@@ -303,8 +302,7 @@ export function WorkspacesPage({
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-sm font-semibold">{workspace.name}</span>
                           <span className="mt-1 block text-xs text-muted-foreground">
-                            {t("Group #{id} · {count} active accounts", {
-                              id: workspace.id,
+                            {t("Group · {count} active accounts", {
                               count: workspace.member_count,
                             })}
                             {workspace.has_system_admin === 1 && ` · ${t("Miki's admin group")}`}
@@ -494,8 +492,7 @@ export function WorkspacesPage({
                       <span className="min-w-0 flex-1">
                         <span className="block text-sm font-medium">{workspace.name}</span>
                         <span className="block text-xs text-muted-foreground">
-                          {t("Group #{id} · Accounts disabled · {vaultStatus}", {
-                            id: workspace.id,
+                          {t("Group · Accounts disabled · {vaultStatus}", {
                             vaultStatus: workspace.vault_file_count > 0
                               ? t("{count} Vault {entries} retained", {
                                   count: workspace.vault_file_count,

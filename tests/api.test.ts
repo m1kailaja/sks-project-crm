@@ -86,6 +86,10 @@ describe("R1: Cloudflare Access auth & team membership", () => {
     const res = await req("/api/health");
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ status: "ok" });
+    expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(res.headers.get("X-Frame-Options")).toBe("DENY");
+    expect(res.headers.get("Content-Security-Policy")).toContain("frame-ancestors 'none'");
+    expect(res.headers.get("Strict-Transport-Security")).toBe("max-age=31536000");
   });
 
   it("rejects missing Access token with 401", async () => {
@@ -416,10 +420,19 @@ describe("Password auth, workspace setup, and invites", () => {
         body: JSON.stringify({ email: "owner@first.test", password: "wrong-password" }),
       });
 
-    for (let attempt = 0; attempt < 5; attempt += 1) {
+    vi.useFakeTimers();
+    try {
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        expect((await login()).status).toBe(401);
+      }
+      expect((await login()).status).toBe(429);
+      vi.setSystemTime(new Date(Date.now() + 3 * 60 * 1000 - 1));
+      expect((await login()).status).toBe(429);
+      vi.setSystemTime(new Date(Date.now() + 1));
       expect((await login()).status).toBe(401);
+    } finally {
+      vi.useRealTimers();
     }
-    expect((await login()).status).toBe(429);
   });
 
   it("creates the SKS username roster and lets invitees set their own passwords", async () => {
