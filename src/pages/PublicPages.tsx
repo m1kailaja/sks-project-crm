@@ -4,15 +4,14 @@ import {
   BarChart3,
   BriefcaseBusiness,
   Check,
-  Copy,
   CheckCircle2,
   ChevronRight,
   Eye,
   EyeOff,
   FolderKanban,
   LockKeyhole,
-  ShieldCheck,
   Sparkles,
+  ShieldCheck,
   UsersRound,
 } from "lucide-react";
 import { useLanguage } from "@/lib/i18n";
@@ -76,12 +75,11 @@ function DashboardPreview() {
             </div>
           </div>
           <div className="flex -space-x-1.5">
-            {["bg-orange-300", "bg-sky-300", "bg-emerald-300", "bg-emerald-300"].map((tone) => (
-              <span key={tone} className={`size-6 rounded-full border-2 border-white ${tone}`} />
+            {["bg-orange-300", "bg-sky-300", "bg-emerald-300", "bg-emerald-300"].map((tone, index) => (
+              <span key={`${tone}-${index}`} className={`size-6 rounded-full border-2 border-white ${tone}`} />
             ))}
           </div>
         </div>
-
         <div className="grid grid-cols-3 gap-2.5 py-3">
           {[
             { label: "Active projects", value: "04", change: "In this workspace", tone: "text-emerald-700" },
@@ -95,12 +93,8 @@ function DashboardPreview() {
             </div>
           ))}
         </div>
-
         <div className="rounded-xl border border-slate-100 p-3">
-          <div className="mb-2.5 flex items-center justify-between">
-            <div className="text-[10px] font-semibold text-slate-800">{t("Projects in motion")}</div>
-            <span className="text-[9px] font-medium text-emerald-700">{t("View all")} <ChevronRight className="inline size-3" /></span>
-          </div>
+          <div className="mb-2.5 text-[10px] font-semibold text-slate-800">{t("Projects in motion")}</div>
           {[
             { name: "Capstone Web App", team: "3 tasks left", percentage: 40, color: "bg-emerald-500", avatar: "bg-emerald-100 text-emerald-700", initials: "CW" },
             { name: "User Research Sprint", team: "1 task left", percentage: 67, color: "bg-orange-400", avatar: "bg-orange-100 text-orange-700", initials: "UR" },
@@ -137,24 +131,21 @@ function DashboardPreview() {
 
 export function LandingPage({
   onSignIn,
-  onCreateWorkspace,
 }: {
   onSignIn: () => void;
-  onCreateWorkspace: () => void;
 }) {
   const { t } = useLanguage();
   return (
     <div className="min-h-screen overflow-hidden bg-[#faf9f7] text-slate-900">
       <header className="relative z-10 mx-auto flex max-w-7xl items-center justify-between px-5 py-5 sm:px-8 lg:px-12">
         <Brand />
-        <nav className="flex items-center gap-3">
-          <a href="#features" className="hidden text-sm font-medium text-slate-600 transition hover:text-slate-950 sm:block">{t("What you get")}</a>
-          <button type="button" onClick={onCreateWorkspace} className="hidden text-sm font-medium text-slate-600 transition hover:text-emerald-700 sm:block">{t("Create workspace")}</button>
-          <button type="button" onClick={onSignIn} className="rounded-full border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition hover:border-emerald-200 hover:text-emerald-700">
-            {t("Sign in")}
-          </button>
-          <PublicLanguageToggle />
-        </nav>
+        <button
+          type="button"
+          onClick={onSignIn}
+          className="rounded-full border border-slate-200 bg-white px-5 py-2.5 text-sm font-semibold text-slate-700 transition hover:border-emerald-200 hover:text-emerald-700"
+        >
+          {t("Log in")}
+        </button>
       </header>
 
       <main>
@@ -169,17 +160,6 @@ export function LandingPage({
             <p className="mt-6 max-w-lg text-base leading-7 text-slate-600 sm:text-lg sm:leading-8">
               {t("Bring projects, tasks, team progress, and the files behind it all into one thoughtful workspace.")}
             </p>
-            <div className="mt-8 flex flex-col gap-3 sm:flex-row">
-              <button type="button" onClick={onSignIn} className="inline-flex items-center justify-center gap-2 rounded-full bg-emerald-600 px-6 py-3 text-sm font-semibold text-white shadow-lg shadow-emerald-200 transition hover:-translate-y-0.5 hover:bg-emerald-700">
-                {t("Open your workspace")} <ArrowRight className="size-4" />
-              </button>
-              <button type="button" onClick={onCreateWorkspace} className="inline-flex items-center justify-center gap-2 rounded-full px-5 py-3 text-sm font-semibold text-slate-600 transition hover:bg-white hover:text-slate-900">
-                {t("Create a workspace")} <ChevronRight className="size-4" />
-              </button>
-              <a href="#features" className="inline-flex items-center justify-center gap-2 rounded-full px-5 py-3 text-sm font-semibold text-slate-600 transition hover:bg-white hover:text-slate-900">
-                {t("Explore the workspace")} <ChevronRight className="size-4" />
-              </a>
-            </div>
             <div className="mt-8 flex flex-wrap items-center gap-x-5 gap-y-2 text-[11px] text-slate-500">
               <span className="inline-flex items-center gap-1.5"><ShieldCheck className="size-3.5 text-emerald-600" /> {t("Team-only access")}</span>
               <span className="inline-flex items-center gap-1.5"><CheckCircle2 className="size-3.5 text-emerald-600" /> {t("Projects stay organized")}</span>
@@ -188,7 +168,7 @@ export function LandingPage({
           <DashboardPreview />
         </section>
 
-        <section id="features" className="border-y border-slate-200/70 bg-white/70">
+        <section className="border-y border-slate-200/70 bg-white/70">
           <div className="mx-auto max-w-7xl px-5 py-14 sm:px-8 lg:px-12 lg:py-16">
             <div className="mb-8 max-w-xl">
               <p className="text-xs font-semibold uppercase tracking-[0.18em] text-emerald-700">{t("Your work, connected")}</p>
@@ -372,29 +352,21 @@ export function SetupPage({
 }: {
   onBack: () => void;
   onCreate: (payload: {
+    bootstrap_key: string;
     workspace_name: string;
     name: string;
     username: string;
     password: string;
-    initial_members: Array<{ name: string; username: string }>;
-  }) => Promise<{
-    invites: Array<{ name: string; username: string; invite_code: string; expires_at: string }>;
-  }>;
+  }) => Promise<unknown>;
   onContinue: () => void;
 }) {
   const { t } = useLanguage();
   const [workspaceName, setWorkspaceName] = useState("SKS Project");
-  const [name, setName] = useState("Miki");
-  const [username, setUsername] = useState("miki");
+  const [name, setName] = useState("");
+  const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
-  const [initialMembers, setInitialMembers] = useState([
-    { name: "Rio", username: "rio" },
-    { name: "Rully", username: "rully" },
-    { name: "Farrel", username: "farrel" },
-    { name: "Futtuh", username: "futtuh" },
-  ]);
-  const [inviteLinks, setInviteLinks] = useState<Array<{ name: string; username: string; url: string }> | null>(null);
-  const [copiedUsername, setCopiedUsername] = useState<string | null>(null);
+  const [bootstrapKey, setBootstrapKey] = useState("");
+  const [created, setCreated] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -403,31 +375,18 @@ export function SetupPage({
     setError(null);
     setSubmitting(true);
     try {
-      const result = await onCreate({
+      await onCreate({
+        bootstrap_key: bootstrapKey,
         workspace_name: workspaceName,
         name,
         username,
         password,
-        initial_members: initialMembers,
       });
-      setInviteLinks(result.invites.map((invite) => ({
-        name: invite.name,
-        username: invite.username,
-        url: `${window.location.origin}/login#invite=${encodeURIComponent(invite.invite_code)}`,
-      })));
+      setCreated(true);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : t("Could not create workspace."));
     } finally {
       setSubmitting(false);
-    }
-  }
-
-  async function copyInvite(usernameToCopy: string, url: string) {
-    try {
-      await navigator.clipboard.writeText(url);
-      setCopiedUsername(usernameToCopy);
-    } catch {
-      setError(t("Could not copy automatically. Select and copy the invite link."));
     }
   }
 
@@ -440,37 +399,14 @@ export function SetupPage({
         </div>
         <div className="mt-8">
           <div className="flex size-12 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-700"><BriefcaseBusiness className="size-5" /></div>
-          <h1 className="mt-5 text-2xl font-semibold tracking-tight text-slate-950">{t("Set up your workspace")}</h1>
-          <p className="mt-2 text-sm leading-6 text-slate-500">{t("Create the SKS Project workspace and your PM account. Rio, Rully, Farrel, and Futtuh will be invited as members and can choose their own passwords.")}</p>
+          <h1 className="mt-5 text-2xl font-semibold tracking-tight text-slate-950">{t("Set up the system owner")}</h1>
+          <p className="mt-2 text-sm leading-6 text-slate-500">{t("Create your owner login for the first workspace, or promote an existing account. This one-time setup requires the private bootstrap key configured by the administrator.")}</p>
         </div>
-        {inviteLinks ? (
+        {created ? (
           <div className="mt-6 space-y-4">
             <p className="text-sm leading-6 text-slate-600">
-              {t("Workspace created. Share each private invite link with its teammate; they will choose their own password. Links expire in 7 days and work once.")}
+              {t("Owner account created. You are signed in, and public workspace setup is now closed.")}
             </p>
-            {inviteLinks.map((invite) => (
-              <div key={invite.username} className="space-y-2 rounded-xl border border-slate-200 p-3">
-                <div className="flex items-center justify-between gap-2 text-sm font-medium">
-                  <span>{invite.name} <span className="text-slate-500">@{invite.username}</span></span>
-                  <button
-                    type="button"
-                    onClick={() => void copyInvite(invite.username, invite.url)}
-                    className="inline-flex items-center gap-1 text-xs text-emerald-700 hover:text-emerald-900"
-                  >
-                    {copiedUsername === invite.username ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-                    {copiedUsername === invite.username ? t("Copied") : t("Copy")}
-                  </button>
-                </div>
-                <input
-                  aria-label={t("{name} invite link", { name: invite.name })}
-                  readOnly
-                  value={invite.url}
-                  onFocus={(event) => event.currentTarget.select()}
-                  className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
-                />
-              </div>
-            ))}
-            {error && <p role="alert" className="text-xs text-rose-700">{error}</p>}
             <button type="button" onClick={onContinue} className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-semibold text-white shadow-md shadow-emerald-200/70 transition hover:bg-emerald-700">
               {t("Open SKS Project")} <ArrowRight className="size-4" />
             </button>
@@ -480,52 +416,23 @@ export function SetupPage({
         {error && <p role="alert" className="mt-5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-xs leading-5 text-amber-900">{error}</p>}
         <form onSubmit={handleSubmit} className="mt-6 space-y-4">
           {[
+            { label: "Private bootstrap key", value: bootstrapKey, set: setBootstrapKey, type: "password", placeholder: "Set BOOTSTRAP_KEY in the Worker environment", autocomplete: "off" },
             { label: "Workspace name", value: workspaceName, set: setWorkspaceName, type: "text", placeholder: "e.g. Northstar Studio", autocomplete: "organization" },
             { label: "Your name", value: name, set: setName, type: "text", placeholder: "e.g. Jamie Lee", autocomplete: "name" },
-            { label: "Username", value: username, set: setUsername, type: "text", placeholder: "miki", autocomplete: "username" },
+            { label: "Owner username", value: username, set: setUsername, type: "text", placeholder: "Choose a private username", autocomplete: "username" },
             { label: "Password", value: password, set: setPassword, type: "password", placeholder: "At least 12 characters", autocomplete: "new-password" },
           ].map((field) => (
             <label key={field.label} className="block space-y-1.5 text-xs font-medium text-slate-700">
               {t(field.label)}
-              <input type={field.type} autoComplete={field.autocomplete} required minLength={field.type === "password" ? 12 : field.label === "Username" ? 3 : undefined} maxLength={field.type === "password" ? 256 : field.label === "Username" ? 32 : 120} value={field.value} onChange={(event) => field.set(event.target.value)} placeholder={t(field.placeholder)} className="w-full rounded-xl border border-slate-200 px-3.5 py-3 text-sm font-normal outline-none transition focus:border-emerald-400 focus:ring-4 focus:ring-emerald-100" />
+              <input type={field.type} autoComplete={field.autocomplete} required minLength={field.type === "password" ? 12 : field.label === "Owner username" ? 3 : field.label === "Private bootstrap key" ? 32 : undefined} maxLength={field.type === "password" ? 256 : field.label === "Owner username" ? 32 : field.label === "Private bootstrap key" ? 256 : 120} value={field.value} onChange={(event) => field.set(event.target.value)} placeholder={t(field.placeholder)} className="w-full rounded-xl border border-slate-200 px-3.5 py-3 text-sm font-normal outline-none transition focus:border-emerald-400 focus:ring-4 focus:ring-emerald-100" />
             </label>
           ))}
-          <div className="space-y-3 rounded-xl border border-slate-200 p-3">
-            <div>
-              <p className="text-xs font-semibold text-slate-800">{t("Initial team members")}</p>
-              <p className="mt-1 text-[11px] leading-5 text-slate-500">{t("Each will join as a member and set a private password from their invite.")}</p>
-            </div>
-            {initialMembers.map((person, index) => (
-              <div key={index} className="grid grid-cols-2 gap-2">
-                <input
-                  aria-label={t("{username} display name", { username: person.username })}
-                  required
-                  value={person.name}
-                  onChange={(event) => setInitialMembers((current) => current.map((item, itemIndex) =>
-                    itemIndex === index ? { ...item, name: event.target.value } : item
-                  ))}
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                />
-                <input
-                  aria-label={t("{name} username", { name: person.name })}
-                  required
-                  minLength={3}
-                  maxLength={32}
-                  value={person.username}
-                  onChange={(event) => setInitialMembers((current) => current.map((item, itemIndex) =>
-                    itemIndex === index ? { ...item, username: event.target.value } : item
-                  ))}
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-                />
-              </div>
-            ))}
-          </div>
           <button type="submit" disabled={submitting} className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-semibold text-white shadow-md shadow-emerald-200/70 transition hover:bg-emerald-700 disabled:cursor-wait disabled:opacity-60">
-            {submitting ? t("Creating workspace...") : t("Create workspace")} {!submitting && <ArrowRight className="size-4" />}
+            {submitting ? t("Creating owner account...") : t("Create owner account")} {!submitting && <ArrowRight className="size-4" />}
           </button>
         </form>
-        <button type="button" onClick={onBack} className="mt-3 w-full text-sm font-medium text-slate-500 hover:text-emerald-700">{t("Back to home")}</button>
-        <p className="mt-5 border-t border-slate-100 pt-4 text-[11px] leading-5 text-slate-400">{t("Passwords are stored as salted, one-way hashes. Invite links expire after 7 days and can be used once.")}</p>
+        <button type="button" onClick={onBack} className="mt-3 w-full text-sm font-medium text-slate-500 hover:text-emerald-700">{t("Back to login")}</button>
+        <p className="mt-5 border-t border-slate-100 pt-4 text-[11px] leading-5 text-slate-400">{t("Bootstrap setup works once and requires your private server-side key. Never share that key.")}</p>
           </>
         )}
       </section>

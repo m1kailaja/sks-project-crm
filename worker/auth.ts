@@ -59,6 +59,46 @@ function readCookie(req: Request, name: string): string | null {
   return null;
 }
 
+async function setAuthenticatedMember(
+  c: Parameters<MiddlewareHandler<{ Bindings: Env; Variables: AppVariables }>>[0],
+  member: Member,
+  authMode: "access" | "dev" | "password"
+): Promise<Response | null> {
+  const homeWorkspaceId = member.workspace_id;
+  const pathname = new URL(c.req.url).pathname;
+  const isAdminRoute = pathname.split("/").includes("admin");
+  const requestedWorkspace = isAdminRoute
+    ? undefined
+    : c.req.header("X-Workspace-ID");
+
+  if (requestedWorkspace !== undefined) {
+    if (member.is_system_admin !== 1) {
+      return c.json({ error: "Only the system owner can switch workspaces." }, 403);
+    }
+
+    if (!/^[1-9]\d*$/.test(requestedWorkspace)) {
+      return c.json({ error: "Invalid workspace context." }, 400);
+    }
+    const workspaceId = Number(requestedWorkspace);
+    if (!Number.isSafeInteger(workspaceId)) {
+      return c.json({ error: "Invalid workspace context." }, 400);
+    }
+    const workspace = await c.env.DB.prepare(
+      "SELECT id FROM workspaces WHERE id = ? AND archived_at IS NULL"
+    ).bind(workspaceId).first<{ id: number }>();
+    if (!workspace) {
+      return c.json({ error: "The selected workspace is not active." }, 404);
+    }
+
+    member = { ...member, role: "pm", workspace_id: workspaceId };
+  }
+
+  c.set("member", member);
+  c.set("authMode", authMode);
+  c.set("systemAdminHomeWorkspaceId", homeWorkspaceId);
+  return null;
+}
+
 export function isLocalRequest(urlStr: string): boolean {
   try {
     const { hostname } = new URL(urlStr);
@@ -83,7 +123,8 @@ export const requireTeamMember: MiddlewareHandler<{
   if (sessionToken) {
     const tokenHash = await hashOpaqueToken(sessionToken);
     const sessionMember = await env.DB.prepare(
-      `SELECT m.id, m.name, m.email, m.username, m.role, m.workspace_id
+      `SELECT m.id, m.name, m.email, m.username, m.role, m.workspace_id,
+              m.is_system_admin, m.preferred_language
        FROM sessions s
        INNER JOIN members m ON m.id = s.member_id
        WHERE s.token_hash = ? AND s.expires_at > ? AND m.is_active = 1`
@@ -98,8 +139,8 @@ export const requireTeamMember: MiddlewareHandler<{
       });
     }
 
-    c.set("member", sessionMember);
-    c.set("authMode", "password");
+    const contextError = await setAuthenticatedMember(c, sessionMember, "password");
+    if (contextError) return contextError;
     await next();
     return;
   }
@@ -161,7 +202,7 @@ export const requireTeamMember: MiddlewareHandler<{
   }
 
   const member = await env.DB.prepare(
-    "SELECT id, name, email, username, role, workspace_id, preferred_language FROM members WHERE LOWER(email) = LOWER(?) AND is_active = 1"
+    "SELECT id, name, email, username, role, workspace_id, is_system_admin, preferred_language FROM members WHERE LOWER(email) = LOWER(?) AND is_active = 1"
   )
     .bind(email)
     .first<Member>();
@@ -176,8 +217,19 @@ export const requireTeamMember: MiddlewareHandler<{
     );
   }
 
-  c.set("member", member);
-  c.set("authMode", authMode);
+  const contextError = await setAuthenticatedMember(c, member, authMode);
+  if (contextError) return contextError;
+  await next();
+};
+
+export const requireSystemAdmin: MiddlewareHandler<{
+  Bindings: Env;
+  Variables: AppVariables;
+}> = async (c, next) => {
+  const member = c.get("member");
+  if (!member || member.is_system_admin !== 1) {
+    return c.json({ error: "Forbidden. Only the system owner can manage workspaces." }, 403);
+  }
   await next();
 };
 
@@ -188,6 +240,17 @@ export const requirePM: MiddlewareHandler<{
   const member = c.get("member");
   if (!member || member.role !== "pm") {
     return c.json({ error: "Forbidden. Only a PM can perform this action." }, 403);
+  }
+  await next();
+};
+
+export const requirePMOrSystemAdmin: MiddlewareHandler<{
+  Bindings: Env;
+  Variables: AppVariables;
+}> = async (c, next) => {
+  const member = c.get("member");
+  if (!member || (member.role !== "pm" && member.is_system_admin !== 1)) {
+    return c.json({ error: "Forbidden. A PM or the system owner is required." }, 403);
   }
   await next();
 };

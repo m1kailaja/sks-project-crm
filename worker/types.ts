@@ -9,6 +9,7 @@ export interface Member {
   username?: string | null;
   role: Role;
   workspace_id: number;
+  is_system_admin: number;
   preferred_language?: "en" | "id" | null;
 }
 
@@ -22,6 +23,7 @@ export interface Project {
 export interface ClassScheduleRow {
   id: number;
   workspace_id: number;
+  workspace_name?: string;
   matkul: string;
   weekday: number;
   start_time: string;
@@ -33,6 +35,8 @@ export interface ClassScheduleRow {
 
 export interface TaskRow {
   id: number;
+  workspace_id?: number;
+  workspace_name?: string;
   project_id: number;
   assignee_id: number;
   title: string;
@@ -87,6 +91,8 @@ export interface HelpRequestMessageRow {
 export interface FileRow {
   id: number;
   project_id: number | null;
+  workspace_id?: number;
+  workspace_name?: string;
   uploaded_by: number | null;
   title: string;
   matkul: string | null;
@@ -114,10 +120,14 @@ export interface ProgressEntry {
 export interface MemberProgress extends ProgressEntry {
   email: string;
   role: Role;
+  workspace_id?: number;
+  workspace_name?: string;
   open_tasks: TaskDTO[];
 }
 
 export interface ProjectProgress extends ProgressEntry {
+  workspace_id?: number;
+  workspace_name?: string;
   semester: string | null;
   deadline: string | null;
 }
@@ -128,6 +138,7 @@ export interface Env {
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUD?: string;
   DEV_AUTH_BYPASS?: string;
+  BOOTSTRAP_KEY?: string;
   VAPID_PUBLIC_KEY?: string;
   VAPID_PRIVATE_KEY?: string;
   VAPID_SUBJECT?: string;
@@ -136,4 +147,5 @@ export interface Env {
 export interface AppVariables {
   member: Member;
   authMode: "access" | "dev" | "password";
+  systemAdminHomeWorkspaceId: number;
 }

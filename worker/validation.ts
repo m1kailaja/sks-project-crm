@@ -212,7 +212,9 @@ const fileFieldsSchema = z.object({
     repo_url: optionalUrlSchema,
   });
 
-export const createFileSchema = fileFieldsSchema.refine(
+export const createFileSchema = fileFieldsSchema.extend({
+  workspace_id: z.number().int().positive().optional(),
+}).refine(
   (data) => Boolean(data.drive_url || data.repo_url),
   {
     message: "Provide at least a Drive link or a Git repository link",

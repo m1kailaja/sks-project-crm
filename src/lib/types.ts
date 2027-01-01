@@ -8,6 +8,8 @@ export interface Member {
   email: string;
   username?: string | null;
   role: Role;
+  workspace_id?: number;
+  is_system_admin: number;
   preferred_language?: "en" | "id" | null;
 }
 
@@ -15,12 +17,15 @@ export interface MeResponse {
   member: Member;
   authMode: "access" | "dev" | "password";
   workspace_name?: string;
+  system_admin_home_workspace_id?: number;
   devMembers?: Member[];
 }
 
 export interface ProjectSummary {
   id: number;
   name: string;
+  workspace_id?: number;
+  workspace_name?: string;
   semester: string | null;
   deadline: string | null;
   total: number;
@@ -36,6 +41,8 @@ export interface ProjectSummary {
 
 export interface ClassSchedule {
   id: number;
+  workspace_id?: number;
+  workspace_name?: string;
   matkul: string;
   weekday: number;
   start_time: string;
@@ -47,6 +54,8 @@ export interface ClassSchedule {
 
 export interface TaskItem {
   id: number;
+  workspace_id?: number;
+  workspace_name?: string;
   project_id: number;
   assignee_id: number;
   assignee_ids: number[];
@@ -74,10 +83,13 @@ export interface TaskItem {
 
 export interface MemberProgress {
   id: number;
+  workspace_id?: number;
+  workspace_name?: string;
   name: string;
   email: string;
   username?: string | null;
   role: Role;
+  is_system_admin?: number;
   total: number;
   done: number;
   doing: number;
@@ -116,6 +128,8 @@ export interface HelpRequest {
 export interface ProjectProgress {
   id: number;
   name: string;
+  workspace_id?: number;
+  workspace_name?: string;
   semester: string | null;
   deadline: string | null;
   total: number;
@@ -145,9 +159,21 @@ export interface ProgressResponse {
   projects: ProjectProgress[];
 }
 
+export interface AdminDashboardData {
+  workspace_id: number | "all";
+  workspaces: Array<{ id: number; name: string }>;
+  progress: ProgressResponse;
+  members: Member[];
+  projects: ProjectSummary[];
+  tasks: TaskItem[];
+  class_schedules: ClassSchedule[];
+}
+
 export interface VaultFile {
   id: number;
   project_id: number | null;
+  workspace_id?: number;
+  workspace_name?: string;
   uploaded_by: number | null;
   title: string;
   matkul: string | null;

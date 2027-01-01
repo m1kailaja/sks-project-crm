@@ -93,7 +93,7 @@ export function EditMemberDialog({
               autoComplete="username"
               minLength={3}
               maxLength={32}
-              pattern="[A-Za-z0-9._-]+"
+              pattern="[A-Za-z0-9._\-]+"
               required
               value={username}
               onChange={(event) => setUsername(event.target.value)}

@@ -3,6 +3,8 @@
 DEV_AUTH_BYPASS=true
 ACCESS_TEAM_DOMAIN=
 ACCESS_AUD=
+# Required once to create the first system owner. Use a random secret with 32+ characters.
+BOOTSTRAP_KEY=
 # Optional: add generated values to .dev.vars to test Web Push locally.
 VAPID_PUBLIC_KEY=
 VAPID_PRIVATE_KEY=

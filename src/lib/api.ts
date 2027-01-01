@@ -1,4 +1,5 @@
 import type {
+  AdminDashboardData,
   MeResponse,
   HelpRequest,
   ClassSchedule,
@@ -12,6 +13,7 @@ import type {
 } from "./types";
 
 const DEV_EMAIL_STORAGE_KEY = "teampulse_dev_email";
+const WORKSPACE_CONTEXT_STORAGE_KEY = "sks_admin_workspace_context";
 
 export class ApiError extends Error {
   status: number;
@@ -45,6 +47,31 @@ export function setStoredDevEmail(email: string | null): void {
   }
 }
 
+export function getStoredWorkspaceContext(): number | null {
+  try {
+    const stored = window.localStorage.getItem(WORKSPACE_CONTEXT_STORAGE_KEY);
+    if (!stored) return null;
+    const workspaceId = Number(stored);
+    return Number.isSafeInteger(workspaceId) && workspaceId > 0
+      ? workspaceId
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredWorkspaceContext(workspaceId: number | null): void {
+  try {
+    if (workspaceId) {
+      window.localStorage.setItem(WORKSPACE_CONTEXT_STORAGE_KEY, String(workspaceId));
+    } else {
+      window.localStorage.removeItem(WORKSPACE_CONTEXT_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage failures
+  }
+}
+
 async function apiFetch<T>(
   path: string,
   options: RequestInit = {}
@@ -56,6 +83,10 @@ async function apiFetch<T>(
   const devEmail = getStoredDevEmail();
   if (devEmail && !headers.has("X-Dev-Email")) {
     headers.set("X-Dev-Email", devEmail);
+  }
+  if (!path.startsWith("/api/admin/") && !headers.has("X-Workspace-ID")) {
+    const workspaceId = getStoredWorkspaceContext();
+    if (workspaceId) headers.set("X-Workspace-ID", String(workspaceId));
   }
 
   const res = await fetch(path, {
@@ -81,17 +112,84 @@ async function apiFetch<T>(
 export const api = {
   getSetupStatus: () => apiFetch<{ needsSetup: boolean }>("/api/setup/status"),
   setupWorkspace: (payload: {
+    bootstrap_key: string;
     workspace_name: string;
     name: string;
     username: string;
     password: string;
-    initial_members: Array<{ name: string; username: string }>;
+    initial_members?: Array<{ name: string; username: string }>;
   }) =>
     apiFetch<{
       created: boolean;
       workspace_id: number;
       invites: Array<{ name: string; username: string; invite_code: string; expires_at: string }>;
     }>("/api/setup", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  getAdminWorkspaces: () =>
+    apiFetch<{
+      workspaces: Array<{
+        id: number;
+        name: string;
+        created_at: string;
+        archived_at: string | null;
+        member_count: number;
+        has_system_admin: number;
+        vault_file_count: number;
+      }>;
+    }>("/api/admin/workspaces"),
+  getAdminDashboard: (workspaceId: number | "all" = "all") =>
+    apiFetch<AdminDashboardData>(
+      `/api/admin/dashboard?workspace_id=${encodeURIComponent(String(workspaceId))}`
+    ),
+  getAdminWorkspaceMembers: (workspaceId: number) =>
+    apiFetch<{ members: Member[] }>(`/api/admin/workspaces/${workspaceId}/members`),
+  getAdminWorkspaceProjects: (workspaceId: number) =>
+    apiFetch<{ projects: Array<{ id: number; name: string }> }>(
+      `/api/admin/workspaces/${workspaceId}/projects`
+    ),
+  createAdminWorkspace: (payload: { workspace_name: string }) =>
+    apiFetch<{
+      workspace: { id: number; name: string };
+    }>("/api/admin/workspaces", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateAdminWorkspace: (workspaceId: number, name: string) =>
+    apiFetch<{ updated: boolean; id: number; name: string }>(
+      `/api/admin/workspaces/${workspaceId}`,
+      { method: "PATCH", body: JSON.stringify({ name }) }
+    ),
+  archiveAdminWorkspace: (workspaceId: number) =>
+    apiFetch<{ archived: boolean; id: number }>(
+      `/api/admin/workspaces/${workspaceId}`,
+      { method: "DELETE" }
+    ),
+  deleteAdminArchivedWorkspaceVault: (workspaceId: number) =>
+    apiFetch<{ deleted: boolean; id: number; deleted_count: number }>(
+      `/api/admin/workspaces/${workspaceId}/vault`,
+      { method: "DELETE" }
+    ),
+  updateAdminMember: (
+    memberId: number,
+    payload: { name: string; username: string; role: "pm" | "member" }
+  ) =>
+    apiFetch<{ member: Member }>(`/api/admin/members/${memberId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteAdminMember: (memberId: number) =>
+    apiFetch<{ deleted: boolean; id: number }>(`/api/admin/members/${memberId}`, {
+      method: "DELETE",
+    }),
+  createAdminBulkInvites: (
+    workspaceId: number,
+    payload: { members: Array<{ name: string; username: string }> }
+  ) =>
+    apiFetch<{
+      invites: Array<{ name: string; username: string; invite_code: string; expires_at: string }>;
+    }>(`/api/admin/workspaces/${workspaceId}/invites/bulk`, {
       method: "POST",
       body: JSON.stringify(payload),
     }),
@@ -114,6 +212,13 @@ export const api = {
     }),
   createInvite: (payload: { name: string; username: string; role: "pm" | "member" }) =>
     apiFetch<{ invite_code: string; expires_at: string }>("/api/invites", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  createBulkInvites: (payload: { members: Array<{ name: string; username: string }> }) =>
+    apiFetch<{
+      invites: Array<{ name: string; username: string; invite_code: string; expires_at: string }>;
+    }>("/api/invites/bulk", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
@@ -292,9 +397,15 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify({ status: "resolved" }),
     }),
-  getFiles: (params?: { q?: string; project_id?: string; type?: string }) => {
+  getFiles: (params?: {
+    q?: string;
+    project_id?: string;
+    type?: string;
+    workspace_id?: string;
+  }) => {
     const query = new URLSearchParams();
     if (params?.q?.trim()) query.set("q", params.q.trim());
+    if (params?.workspace_id) query.set("workspace_id", params.workspace_id);
     if (params?.project_id && params.project_id !== "all") {
       query.set("project_id", params.project_id);
     }
@@ -305,6 +416,7 @@ export const api = {
     return apiFetch<{ files: VaultFile[] }>(`/api/files${suffix}`);
   },
   createFile: (payload: {
+    workspace_id?: number;
     project_id?: number | null;
     title: string;
     matkul?: string | null;

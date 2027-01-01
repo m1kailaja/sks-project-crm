@@ -8,7 +8,9 @@ import {
   Shield,
   Trash2,
   UserPlus,
+  UsersRound,
 } from "lucide-react";
+import { BulkInviteDialog } from "@/components/BulkInviteDialog";
 import { CreateTaskDialog } from "@/components/CreateTaskDialog";
 import { EditMemberDialog } from "@/components/EditMemberDialog";
 import { InviteMemberDialog } from "@/components/InviteMemberDialog";
@@ -50,6 +52,7 @@ export function TeamPage({
 }) {
   const { t, language } = useLanguage();
   const isPM = me.role === "pm";
+  const canInvite = isPM || me.is_system_admin === 1;
   const [viewMode, setViewMode] = useState<"all" | "late">("all");
   const [teamActionError, setTeamActionError] = useState<string | null>(null);
   const [changingRoleId, setChangingRoleId] = useState<number | null>(null);
@@ -117,15 +120,25 @@ export function TeamPage({
         sub={t("Everyone on the workspace, their progress bar, overdue alerts, and open tasks.")}
         id="fy-h-team"
       >
-        {isPM && (
-          <InviteMemberDialog
-            trigger={
-              <Magnetic className="fy-primary">
-                <UserPlus className="h-5 w-5" />
-                {t("Invite Member")}
-              </Magnetic>
-            }
-          />
+        {canInvite && (
+          <>
+            <InviteMemberDialog
+              trigger={
+                <Magnetic className="fy-primary">
+                  <UserPlus className="h-5 w-5" />
+                  {t("Invite Member")}
+                </Magnetic>
+              }
+            />
+            <BulkInviteDialog
+              trigger={
+                <Magnetic className="fy-chip">
+                  <UsersRound className="h-5 w-5" />
+                  {t("Invite up to 4")}
+                </Magnetic>
+              }
+            />
+          </>
         )}
       </ViewHead>
 
@@ -240,21 +253,23 @@ export function TeamPage({
                     </p>
                     {isPM && (
                       <div className="flex flex-wrap items-center gap-2">
-                        <EditMemberDialog
-                          memberId={member.id}
-                          name={member.name}
-                          username={member.username ?? ""}
-                          onSaved={onRefresh}
-                          trigger={
-                            <button
-                              type="button"
-                              className="fy-chip fy-focus inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-medium"
-                            >
-                              <Pencil className="size-3" />
-                              {t("Edit")}
-                            </button>
-                          }
-                        />
+                        {member.is_system_admin !== 1 && (
+                          <EditMemberDialog
+                            memberId={member.id}
+                            name={member.name}
+                            username={member.username ?? ""}
+                            onSaved={onRefresh}
+                            trigger={
+                              <button
+                                type="button"
+                                className="fy-chip fy-focus inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-medium"
+                              >
+                                <Pencil className="size-3" />
+                                {t("Edit")}
+                              </button>
+                            }
+                          />
+                        )}
                         {member.id !== me.id && (
                           <button
                             type="button"
@@ -285,10 +300,12 @@ export function TeamPage({
                             </button>
                           }
                         />
-                        <ResetMemberPasswordDialog
-                          memberId={member.id}
-                          memberName={member.name}
-                        />
+                        {member.is_system_admin !== 1 && (
+                          <ResetMemberPasswordDialog
+                            memberId={member.id}
+                            memberName={member.name}
+                          />
+                        )}
                         {member.id !== me.id && (
                           <button
                             type="button"

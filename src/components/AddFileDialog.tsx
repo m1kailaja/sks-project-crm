@@ -37,11 +37,24 @@ export function AddFileDialog({
   onCreated,
   trigger,
   initialFile,
+  isSystemAdmin = false,
+  adminWorkspaces = [],
+  defaultWorkspaceId,
+  lockWorkspace = false,
 }: {
-  projects: ProjectSummary[];
+  projects: Array<Pick<ProjectSummary, "id" | "name">>;
   onCreated: () => Promise<void> | void;
   trigger?: ReactNode;
   initialFile?: VaultFile;
+  isSystemAdmin?: boolean;
+  adminWorkspaces?: Array<{
+    id: number;
+    name: string;
+    archived_at: string | null;
+    has_system_admin: number;
+  }>;
+  defaultWorkspaceId?: number;
+  lockWorkspace?: boolean;
 }) {
   const { t } = useLanguage();
   const [open, setOpen] = useState(false);
@@ -50,6 +63,15 @@ export function AddFileDialog({
   const [projectId, setProjectId] = useState<string>(
     initialFile?.project_id ? String(initialFile.project_id) : "none"
   );
+  const [workspaceId, setWorkspaceId] = useState<string>(
+    initialFile?.workspace_id
+      ? String(initialFile.workspace_id)
+      : defaultWorkspaceId
+        ? String(defaultWorkspaceId)
+        : "none"
+  );
+  const [adminProjects, setAdminProjects] = useState<Array<{ id: number; name: string }>>([]);
+  const [loadingProjects, setLoadingProjects] = useState(false);
   const [type, setType] = useState<string>(initialFile?.type ?? "Other");
   const [driveUrl, setDriveUrl] = useState(initialFile?.drive_url ?? "");
   const [repoUrl, setRepoUrl] = useState(initialFile?.repo_url ?? "");
@@ -63,11 +85,46 @@ export function AddFileDialog({
     setProjectId(
       initialFile?.project_id ? String(initialFile.project_id) : "none"
     );
+    setWorkspaceId(
+      initialFile?.workspace_id
+        ? String(initialFile.workspace_id)
+        : defaultWorkspaceId
+          ? String(defaultWorkspaceId)
+          : "none"
+    );
     setType(initialFile?.type ?? "Other");
     setDriveUrl(initialFile?.drive_url ?? "");
     setRepoUrl(initialFile?.repo_url ?? "");
     setError(null);
-  }, [open, initialFile]);
+  }, [open, initialFile, defaultWorkspaceId]);
+
+  useEffect(() => {
+    if (!open || !isSystemAdmin || workspaceId === "none") {
+      setAdminProjects([]);
+      setLoadingProjects(false);
+      return;
+    }
+    let cancelled = false;
+    setAdminProjects([]);
+    setLoadingProjects(true);
+    void api.getAdminWorkspaceProjects(Number(workspaceId))
+      .then((result) => {
+        if (!cancelled) setAdminProjects(result.projects);
+      })
+      .catch((reason: unknown) => {
+        if (!cancelled) {
+          setError(reason instanceof Error ? reason.message : "Could not load group projects.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingProjects(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, isSystemAdmin, workspaceId]);
+
+  const projectOptions = isSystemAdmin ? adminProjects : projects;
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -89,7 +146,14 @@ export function AddFileDialog({
         type: type || null,
         drive_url: driveUrl.trim() || null,
         repo_url: repoUrl.trim() || null,
+        ...(isSystemAdmin && !initialFile && workspaceId !== "none"
+          ? { workspace_id: Number(workspaceId) }
+          : {}),
       };
+      if (isSystemAdmin && workspaceId === "none") {
+        setError(t("Choose a group for this Vault link."));
+        return;
+      }
       if (initialFile) {
         await api.updateFile(initialFile.id, payload);
       } else {
@@ -132,6 +196,35 @@ export function AddFileDialog({
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="space-y-4">
+          {isSystemAdmin && (
+            <div className="space-y-1.5">
+              <Label htmlFor="file-workspace">{t("Group")}</Label>
+              <Select
+                value={workspaceId}
+                onValueChange={(value) => {
+                  setWorkspaceId(value);
+                  setProjectId("none");
+                }}
+                disabled={Boolean(initialFile) || lockWorkspace}
+              >
+                <SelectTrigger id="file-workspace">
+                  <SelectValue placeholder={t("Choose a group")} />
+                </SelectTrigger>
+                <SelectContent>
+                  {!initialFile && (
+                    <SelectItem value="none">{t("Choose a group")}</SelectItem>
+                  )}
+                  {adminWorkspaces.map((workspace) => (
+                    <SelectItem key={workspace.id} value={String(workspace.id)}>
+                      {workspace.name} (#{workspace.id})
+                      {workspace.has_system_admin === 1 ? ` · ${t("Miki's admin group")}` : ""}
+                      {workspace.archived_at ? ` (${t("Archived")})` : ""}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
           <div className="space-y-1.5">
             <Label htmlFor="file-title">{t("Assignment name / title")}</Label>
             <Input
@@ -162,7 +255,7 @@ export function AddFileDialog({
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="none">{t("General / Archived")}</SelectItem>
-                  {projects.map((p) => (
+                  {projectOptions.map((p) => (
                     <SelectItem key={p.id} value={String(p.id)}>
                       {p.name}
                     </SelectItem>
@@ -215,7 +308,14 @@ export function AddFileDialog({
             <Button type="button" variant="outline" onClick={() => setOpen(false)}>
               {t("Cancel")}
             </Button>
-            <Button type="submit" disabled={submitting}>
+            <Button
+              type="submit"
+              disabled={
+                submitting ||
+                loadingProjects ||
+                (isSystemAdmin && !initialFile && workspaceId === "none")
+              }
+            >
               {submitting
                 ? t("Saving...")
                 : initialFile

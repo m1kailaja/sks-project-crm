@@ -1,7 +1,13 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { cors } from "hono/cors";
-import { isLocalRequest, requirePM, requireTeamMember } from "./auth.ts";
+import {
+  isLocalRequest,
+  requirePM,
+  requirePMOrSystemAdmin,
+  requireSystemAdmin,
+  requireTeamMember,
+} from "./auth.ts";
 import type {
   AppVariables,
   ClassScheduleRow,
@@ -59,7 +65,7 @@ app.use(
       return "";
     },
     allowMethods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-    allowHeaders: ["Content-Type", "X-Dev-Email", "Cf-Access-Jwt-Assertion"],
+    allowHeaders: ["Content-Type", "X-Dev-Email", "Cf-Access-Jwt-Assertion", "X-Workspace-ID"],
     credentials: true,
   })
 );
@@ -69,6 +75,7 @@ app.get("/api/health", (c) => c.json({ status: "ok" }));
 const emailSchema = z.string().trim().email().max(254).transform((email) => email.toLowerCase());
 const passwordSchema = z.string().min(12, "Password must be at least 12 characters").max(256);
 const workspaceSetupSchema = z.object({
+  bootstrap_key: z.string().min(1).max(256),
   workspace_name: z.string().trim().min(1).max(120),
   name: z.string().trim().min(1).max(120),
   username: usernameSchema.optional(),
@@ -94,6 +101,99 @@ const inviteSchema = z.object({
 }).refine((data) => Boolean(data.username || data.email), {
   message: "Username is required",
 }).transform((data) => ({ ...data, username: (data.username ?? data.email ?? "").toLowerCase() }));
+const bulkInviteSchema = z.object({
+  members: z.array(z.object({
+    name: z.string().trim().min(1).max(120),
+    username: usernameSchema,
+  })).min(1, "Add at least one member.").max(4, "A batch can include at most 4 members."),
+}).superRefine(({ members }, context) => {
+  const usernames = members.map((member) => member.username);
+  if (new Set(usernames).size !== usernames.length) {
+    context.addIssue({
+      code: "custom",
+      message: "Each username in a batch must be unique.",
+      path: ["members"],
+    });
+  }
+});
+const createWorkspaceSchema = z.object({
+  workspace_name: z.string().trim().min(1).max(120),
+});
+const updateWorkspaceSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+});
+const updateAdminMemberSchema = updateMemberProfileSchema.extend({
+  role: z.enum(["pm", "member"]),
+});
+
+async function createBulkInviteBatch(
+  db: Env["DB"],
+  workspaceId: number,
+  members: Array<{ name: string; username: string }>
+) {
+  const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+  const invites: Array<{
+    name: string;
+    username: string;
+    invite_code: string;
+    token_hash: string;
+  }> = [];
+
+  for (const candidate of members) {
+    const existing = await db.prepare(
+      `SELECT 1 AS found FROM members
+       WHERE username = ? COLLATE NOCASE OR email = ? COLLATE NOCASE
+       UNION ALL
+       SELECT 1 AS found FROM member_invites
+       WHERE username = ? COLLATE NOCASE OR email = ? COLLATE NOCASE
+       LIMIT 1`
+    ).bind(
+      candidate.username,
+      candidate.username,
+      candidate.username,
+      candidate.username
+    ).first<{ found: number }>();
+    if (existing) return { error: `Username "${candidate.username}" already has an account or invite.` };
+
+    const inviteCode = createOpaqueToken();
+    invites.push({
+      ...candidate,
+      invite_code: inviteCode,
+      token_hash: await hashOpaqueToken(inviteCode),
+    });
+  }
+
+  try {
+    await db.batch(invites.map((invite) =>
+      db.prepare(
+        `INSERT INTO member_invites
+           (token_hash, workspace_id, name, email, username, role, expires_at)
+         VALUES (?, ?, ?, ?, ?, 'member', ?)`
+      ).bind(
+        invite.token_hash,
+        workspaceId,
+        invite.name,
+        invite.username,
+        invite.username,
+        expiresAt
+      )
+    ));
+  } catch (error) {
+    if (error instanceof Error && /unique|constraint/i.test(error.message)) {
+      return { error: "One of these usernames already has an account or invite." };
+    }
+    throw error;
+  }
+
+  return {
+    invites: invites.map(({ name, username, invite_code }) => ({
+      name,
+      username,
+      invite_code,
+      expires_at: expiresAt,
+    })),
+  };
+}
 const loginSchema = z.object({
   username: z.string().trim().min(1).max(254).optional(),
   email: emailSchema.optional(),
@@ -156,6 +256,22 @@ async function loadTaskAssignees(
     map.set(row.task_id, list);
   }
   return map;
+}
+
+async function virtualSystemAdminForWorkspace(
+  DB: D1Database,
+  workspaceId: number
+): Promise<Member | null> {
+  const owner = await DB.prepare(
+    `SELECT id, name, email, username, role, workspace_id, is_system_admin,
+            preferred_language
+     FROM members
+     WHERE is_system_admin = 1 AND is_active = 1 AND workspace_id != ?
+     ORDER BY id ASC LIMIT 1`
+  ).bind(workspaceId).first<Member>();
+  return owner
+    ? { ...owner, role: "pm", workspace_id: workspaceId, is_system_admin: 1 }
+    : null;
 }
 
 function enrichTaskWithAssignees(
@@ -533,28 +649,44 @@ const publicApi = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 
 publicApi.get("/setup/status", async (c) => {
   const initialized = await c.env.DB.prepare(
-    "SELECT 1 AS initialized FROM workspace_setup LIMIT 1"
+    "SELECT 1 AS initialized FROM system_admin_setup WHERE id = 1"
   ).first<{ initialized: number }>();
   return c.json({ needsSetup: !initialized });
 });
 
 publicApi.post("/setup", async (c) => {
+  const configuredKey = c.env.BOOTSTRAP_KEY;
+  if (!configuredKey || configuredKey.length < 32) {
+    return c.json({ error: "Owner bootstrap is not configured. Set a random BOOTSTRAP_KEY of at least 32 characters." }, 503);
+  }
   const body = await c.req.json().catch(() => null);
   const parsed = workspaceSetupSchema.safeParse(body);
   if (!parsed.success) {
     return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid setup details" }, 400);
   }
 
+  if (parsed.data.bootstrap_key !== configuredKey) {
+    return c.json({ error: "Bootstrap key is incorrect." }, 403);
+  }
+
+  const initialized = await c.env.DB.prepare(
+    "SELECT 1 AS initialized FROM system_admin_setup WHERE id = 1"
+  ).first<{ initialized: number }>();
+  if (initialized) return c.json({ error: "Owner setup has already been completed." }, 409);
+
   const { workspace_name, name, username, password, initial_members = [] } = parsed.data;
   const existing = await c.env.DB.prepare(
-    "SELECT id FROM members WHERE username = ? COLLATE NOCASE"
+    "SELECT id, workspace_id, is_active FROM members WHERE username = ? COLLATE NOCASE"
   )
     .bind(username)
-    .first<{ id: number }>();
-  if (existing) return c.json({ error: "That username is already in use." }, 409);
+    .first<{ id: number; workspace_id: number; is_active: number }>();
+  if (existing && existing.is_active !== 1) {
+    return c.json({ error: "That account is inactive and cannot become the system owner." }, 409);
+  }
 
   const passwordHash = await hashPassword(password);
-  const workspaceId = crypto.getRandomValues(new Uint32Array(1))[0] & 0x7fffffff || 1;
+  const workspaceId = existing?.workspace_id
+    ?? (crypto.getRandomValues(new Uint32Array(1))[0] & 0x7fffffff || 1);
   const sessionToken = createOpaqueToken();
   const expiresAt = new Date(Date.now() + SESSION_TTL_SECONDS * 1000).toISOString();
   const tokenHash = await hashOpaqueToken(sessionToken);
@@ -564,16 +696,36 @@ publicApi.post("/setup", async (c) => {
     return { ...person, invite_code, token_hash: await hashOpaqueToken(invite_code) };
   }));
   try {
+    const bootstrapStatements = existing
+      ? [
+          c.env.DB.prepare(
+            "UPDATE members SET name = ?, role = 'pm', password_hash = ?, is_system_admin = 1 WHERE id = ? AND is_active = 1"
+          ).bind(name, passwordHash, existing.id),
+          c.env.DB.prepare("INSERT OR IGNORE INTO workspace_setup (workspace_id) VALUES (?)").bind(workspaceId),
+          c.env.DB.prepare(
+            "INSERT INTO system_admin_setup (id, member_id) SELECT 1, id FROM members WHERE username = ? COLLATE NOCASE AND workspace_id = ?"
+          ).bind(username, workspaceId),
+          c.env.DB.prepare(
+            `INSERT INTO sessions (token_hash, member_id, expires_at)
+             SELECT ?, id, ? FROM members WHERE username = ? AND workspace_id = ?`
+          ).bind(tokenHash, expiresAt, username, workspaceId),
+        ]
+      : [
+          c.env.DB.prepare("INSERT INTO workspaces (id, name) VALUES (?, ?)").bind(workspaceId, workspace_name),
+          c.env.DB.prepare(
+            "INSERT INTO members (name, email, username, role, workspace_id, password_hash, is_system_admin) VALUES (?, ?, ?, 'pm', ?, ?, 1)"
+          ).bind(name, username, username, workspaceId, passwordHash),
+          c.env.DB.prepare("INSERT OR IGNORE INTO workspace_setup (workspace_id) VALUES (?)").bind(workspaceId),
+          c.env.DB.prepare(
+            "INSERT INTO system_admin_setup (id, member_id) SELECT 1, id FROM members WHERE username = ? COLLATE NOCASE AND workspace_id = ?"
+          ).bind(username, workspaceId),
+          c.env.DB.prepare(
+            `INSERT INTO sessions (token_hash, member_id, expires_at)
+             SELECT ?, id, ? FROM members WHERE username = ? AND workspace_id = ?`
+          ).bind(tokenHash, expiresAt, username, workspaceId),
+        ];
     await c.env.DB.batch([
-      c.env.DB.prepare("INSERT INTO workspaces (id, name) VALUES (?, ?)").bind(workspaceId, workspace_name),
-      c.env.DB.prepare(
-        "INSERT INTO members (name, email, username, role, workspace_id, password_hash) VALUES (?, ?, ?, 'pm', ?, ?)"
-      ).bind(name, username, username, workspaceId, passwordHash),
-      c.env.DB.prepare("INSERT INTO workspace_setup (workspace_id) VALUES (?)").bind(workspaceId),
-      c.env.DB.prepare(
-        `INSERT INTO sessions (token_hash, member_id, expires_at)
-         SELECT ?, id, ? FROM members WHERE username = ? AND workspace_id = ?`
-      ).bind(tokenHash, expiresAt, username, workspaceId),
+      ...bootstrapStatements,
       ...invites.map((invite) => c.env.DB.prepare(
         `INSERT INTO member_invites (token_hash, workspace_id, name, email, username, role, expires_at)
          VALUES (?, ?, ?, ?, ?, 'member', ?)`
@@ -782,7 +934,312 @@ publicApi.post("/auth/password-reset", async (c) => {
 const api = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 api.use("*", requireTeamMember);
 
-api.post("/invites", requirePM, async (c) => {
+api.get("/admin/workspaces", requireSystemAdmin, async (c) => {
+  const member = c.get("member");
+  const workspaces = await c.env.DB.prepare(
+    `SELECT w.id, w.name, w.created_at, w.archived_at,
+            COUNT(CASE WHEN m.is_active = 1 THEN 1 END)
+              + CASE WHEN w.id = ? THEN 0 ELSE 1 END AS member_count,
+            MAX(CASE WHEN m.is_system_admin = 1 THEN 1 ELSE 0 END) AS has_system_admin,
+            (SELECT COUNT(*) FROM files f WHERE f.workspace_id = w.id) AS vault_file_count
+     FROM workspaces w
+     LEFT JOIN members m ON m.workspace_id = w.id
+     GROUP BY w.id
+     ORDER BY w.created_at ASC, w.id ASC`
+  ).bind(member.workspace_id).all<{
+    id: number;
+    name: string;
+    created_at: string;
+    archived_at: string | null;
+    member_count: number;
+    has_system_admin: number;
+    vault_file_count: number;
+  }>();
+  return c.json({ workspaces: workspaces.results });
+});
+
+api.get("/admin/workspaces/:id/members", requireSystemAdmin, async (c) => {
+  const member = c.get("member");
+  const homeWorkspaceId = c.get("systemAdminHomeWorkspaceId");
+  const workspaceId = parsePositiveIntId(c.req.param("id"));
+  if (!workspaceId) return c.json({ error: "Invalid workspace id." }, 400);
+  const workspace = await c.env.DB.prepare(
+    "SELECT id FROM workspaces WHERE id = ?"
+  ).bind(workspaceId).first<{ id: number }>();
+  if (!workspace) return c.json({ error: "Workspace not found." }, 404);
+  const members = await c.env.DB.prepare(
+    `SELECT id, name, email, username, role, workspace_id, is_system_admin
+     FROM members
+     WHERE workspace_id = ? AND is_active = 1
+     ORDER BY CASE WHEN role = 'pm' THEN 0 ELSE 1 END, name ASC`
+  ).bind(workspaceId).all<Member>();
+  const workspaceMembers = [...members.results];
+  if (workspaceId !== homeWorkspaceId) {
+    workspaceMembers.push({
+      ...member,
+      role: "pm",
+      workspace_id: workspaceId,
+      is_system_admin: 1,
+    });
+  }
+  workspaceMembers.sort((a, b) =>
+    Number(b.is_system_admin === 1) - Number(a.is_system_admin === 1)
+    || Number(b.role === "pm") - Number(a.role === "pm")
+    || a.name.localeCompare(b.name)
+  );
+  return c.json({ members: workspaceMembers });
+});
+
+api.get("/admin/workspaces/:id/projects", requireSystemAdmin, async (c) => {
+  const workspaceId = parsePositiveIntId(c.req.param("id"));
+  if (!workspaceId) return c.json({ error: "Invalid workspace id." }, 400);
+  const projects = await c.env.DB.prepare(
+    "SELECT id, name FROM projects WHERE workspace_id = ? ORDER BY name ASC, id ASC"
+  ).bind(workspaceId).all<{ id: number; name: string }>();
+  return c.json({ projects: projects.results });
+});
+
+api.post("/admin/workspaces/:id/invites/bulk", requireSystemAdmin, async (c) => {
+  const workspaceId = parsePositiveIntId(c.req.param("id"));
+  if (!workspaceId) return c.json({ error: "Invalid workspace id." }, 400);
+  const parsed = bulkInviteSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid member batch." }, 400);
+  }
+  const workspace = await c.env.DB.prepare(
+    "SELECT id FROM workspaces WHERE id = ? AND archived_at IS NULL"
+  ).bind(workspaceId).first<{ id: number }>();
+  if (!workspace) return c.json({ error: "Active workspace not found." }, 404);
+  const result = await createBulkInviteBatch(c.env.DB, workspaceId, parsed.data.members);
+  if ("error" in result) return c.json({ error: result.error }, 409);
+  return c.json({ invites: result.invites }, 201);
+});
+
+api.patch("/admin/workspaces/:id", requireSystemAdmin, async (c) => {
+  const workspaceId = parsePositiveIntId(c.req.param("id"));
+  if (!workspaceId) return c.json({ error: "Invalid workspace id." }, 400);
+  const parsed = updateWorkspaceSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: "Group name is required." }, 400);
+  const result = await c.env.DB.prepare(
+    "UPDATE workspaces SET name = ? WHERE id = ? AND archived_at IS NULL"
+  ).bind(parsed.data.name, workspaceId).run();
+  if (!result.meta.changes) return c.json({ error: "Active workspace not found." }, 404);
+  return c.json({ updated: true, id: workspaceId, name: parsed.data.name });
+});
+
+api.delete("/admin/workspaces/:id", requireSystemAdmin, async (c) => {
+  const workspaceId = parsePositiveIntId(c.req.param("id"));
+  if (!workspaceId) return c.json({ error: "Invalid workspace id." }, 400);
+  const workspace = await c.env.DB.prepare(
+    `SELECT w.id,
+            EXISTS(SELECT 1 FROM members m
+                   WHERE m.workspace_id = w.id AND m.is_system_admin = 1) AS has_system_admin
+     FROM workspaces w
+     WHERE w.id = ? AND w.archived_at IS NULL`
+  ).bind(workspaceId).first<{ id: number; has_system_admin: number }>();
+  if (!workspace) return c.json({ error: "Active workspace not found." }, 404);
+  if (workspace.has_system_admin) {
+    return c.json({ error: "The workspace containing the system owner cannot be archived." }, 409);
+  }
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      "UPDATE workspaces SET archived_at = CURRENT_TIMESTAMP WHERE id = ? AND archived_at IS NULL"
+    ).bind(workspaceId),
+    c.env.DB.prepare(
+      "UPDATE members SET is_active = 0 WHERE workspace_id = ? AND is_active = 1"
+    ).bind(workspaceId),
+    c.env.DB.prepare(
+      "DELETE FROM sessions WHERE member_id IN (SELECT id FROM members WHERE workspace_id = ?)"
+    ).bind(workspaceId),
+    c.env.DB.prepare(
+      "DELETE FROM password_resets WHERE member_id IN (SELECT id FROM members WHERE workspace_id = ?)"
+    ).bind(workspaceId),
+    c.env.DB.prepare("DELETE FROM member_invites WHERE workspace_id = ?").bind(workspaceId),
+  ]);
+  return c.json({ archived: true, id: workspaceId });
+});
+
+api.delete("/admin/workspaces/:id/vault", requireSystemAdmin, async (c) => {
+  const workspaceId = parsePositiveIntId(c.req.param("id"));
+  if (!workspaceId) return c.json({ error: "Invalid workspace id." }, 400);
+  const workspace = await c.env.DB.prepare(
+    "SELECT id, archived_at FROM workspaces WHERE id = ?"
+  ).bind(workspaceId).first<{ id: number; archived_at: string | null }>();
+  if (!workspace) return c.json({ error: "Workspace not found." }, 404);
+  if (!workspace.archived_at) {
+    return c.json({ error: "Vault data can only be deleted from archived groups." }, 409);
+  }
+  const result = await c.env.DB.prepare(
+    `DELETE FROM files
+     WHERE workspace_id = ?
+       AND EXISTS (
+         SELECT 1 FROM workspaces
+         WHERE id = ? AND archived_at IS NOT NULL
+       )`
+  ).bind(workspaceId, workspaceId).run();
+  return c.json({ deleted: true, id: workspaceId, deleted_count: result.meta.changes });
+});
+
+api.patch("/admin/members/:id", requireSystemAdmin, async (c) => {
+  const id = parsePositiveIntId(c.req.param("id"));
+  if (!id) return c.json({ error: "Invalid member id." }, 400);
+  const parsed = updateAdminMemberSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid member details." }, 400);
+  }
+
+  const target = await c.env.DB.prepare(
+    "SELECT id, workspace_id, role, is_system_admin FROM members WHERE id = ? AND is_active = 1"
+  ).bind(id).first<{
+    id: number;
+    workspace_id: number;
+    role: "pm" | "member";
+    is_system_admin: number;
+  }>();
+  if (!target) return c.json({ error: "Member not found." }, 404);
+  if (target.is_system_admin === 1) {
+    return c.json({ error: "The system owner account cannot be edited here." }, 409);
+  }
+
+  const conflict = await c.env.DB.prepare(
+    `SELECT id FROM members
+     WHERE (username = ? COLLATE NOCASE OR email = ? COLLATE NOCASE) AND id != ?
+     UNION ALL
+     SELECT 0 AS id FROM member_invites
+     WHERE username = ? COLLATE NOCASE OR email = ? COLLATE NOCASE
+     LIMIT 1`
+  ).bind(
+    parsed.data.username,
+    parsed.data.username,
+    id,
+    parsed.data.username,
+    parsed.data.username
+  )
+    .first<{ id: number }>();
+  if (conflict) return c.json({ error: "That username is already in use." }, 409);
+
+  if (target.role === "pm" && parsed.data.role === "member") {
+    const result = await c.env.DB.prepare(
+      `UPDATE members
+       SET name = ?, username = ?,
+           email = CASE WHEN LOWER(email) = LOWER(username) THEN ? ELSE email END,
+           role = 'member'
+       WHERE id = ? AND is_active = 1
+       AND (
+         (SELECT COUNT(*) FROM members
+          WHERE workspace_id = ? AND role = 'pm' AND is_active = 1) > 1
+         OR EXISTS (
+           SELECT 1 FROM members owner
+           WHERE owner.is_system_admin = 1 AND owner.is_active = 1
+             AND owner.workspace_id != ?
+         )
+       )`
+    ).bind(
+      parsed.data.name,
+      parsed.data.username,
+      parsed.data.username,
+      id,
+      target.workspace_id,
+      target.workspace_id
+    ).run();
+    if (!result.meta.changes) {
+      return c.json({ error: "The group must keep at least one active PM." }, 409);
+    }
+  } else {
+    await c.env.DB.prepare(
+      `UPDATE members
+       SET name = ?, username = ?,
+           email = CASE WHEN LOWER(email) = LOWER(username) THEN ? ELSE email END,
+           role = ?
+       WHERE id = ? AND is_active = 1`
+    ).bind(parsed.data.name, parsed.data.username, parsed.data.username, parsed.data.role, id).run();
+  }
+
+  const updated = await c.env.DB.prepare(
+    "SELECT id, name, email, username, role, workspace_id, is_system_admin FROM members WHERE id = ?"
+  ).bind(id).first<Member>();
+  return c.json({ member: updated });
+});
+
+api.delete("/admin/members/:id", requireSystemAdmin, async (c) => {
+  const id = parsePositiveIntId(c.req.param("id"));
+  if (!id) return c.json({ error: "Invalid member id." }, 400);
+  const target = await c.env.DB.prepare(
+    "SELECT id, workspace_id, role, is_system_admin FROM members WHERE id = ? AND is_active = 1"
+  ).bind(id).first<{ id: number; workspace_id: number; role: "pm" | "member"; is_system_admin: number }>();
+  if (!target) return c.json({ error: "Member not found." }, 404);
+  if (target.is_system_admin === 1) {
+    return c.json({ error: "The system owner account cannot be deleted." }, 409);
+  }
+  if (target.role === "pm") {
+    const activePmCount = await c.env.DB.prepare(
+      "SELECT COUNT(*) AS count FROM members WHERE workspace_id = ? AND role = 'pm' AND is_active = 1"
+    ).bind(target.workspace_id).first<{ count: number }>();
+    if (
+      (activePmCount?.count ?? 0) <= 1
+      && target.workspace_id === c.get("systemAdminHomeWorkspaceId")
+    ) {
+      return c.json({ error: "The group must keep at least one active PM." }, 409);
+    }
+  }
+  const assignedTasks = await c.env.DB.prepare(
+    "SELECT COUNT(*) AS count FROM tasks WHERE assignee_id = ?"
+  ).bind(id).first<{ count: number }>();
+  if ((assignedTasks?.count ?? 0) > 0) {
+    return c.json({ error: "Reassign this member's primary tasks before deleting the account." }, 409);
+  }
+
+  const results = await c.env.DB.batch([
+    c.env.DB.prepare("UPDATE files SET uploaded_by = NULL WHERE uploaded_by = ?").bind(id),
+    c.env.DB.prepare("UPDATE tasks SET reviewed_by = NULL WHERE reviewed_by = ?").bind(id),
+    c.env.DB.prepare("DELETE FROM members WHERE id = ? AND workspace_id = ? AND is_active = 1")
+      .bind(id, target.workspace_id),
+  ]);
+  if (!results[2]?.meta.changes) return c.json({ error: "Member not found." }, 404);
+  return c.json({ deleted: true, id });
+});
+
+api.post("/admin/workspaces", requireSystemAdmin, async (c) => {
+  const parsed = createWorkspaceSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid workspace details." }, 400);
+  }
+
+  const { workspace_name } = parsed.data;
+  const workspaceId = crypto.getRandomValues(new Uint32Array(1))[0] & 0x7fffffff || 1;
+  try {
+    await c.env.DB.batch([
+      c.env.DB.prepare("INSERT INTO workspaces (id, name) VALUES (?, ?)").bind(workspaceId, workspace_name),
+      c.env.DB.prepare("INSERT INTO workspace_setup (workspace_id) VALUES (?)").bind(workspaceId),
+    ]);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "";
+    if (/unique|constraint/i.test(message)) {
+      return c.json({ error: "The workspace could not be created." }, 409);
+    }
+    throw error;
+  }
+
+  return c.json({
+    workspace: {
+      id: workspaceId,
+      name: workspace_name,
+    },
+  }, 201);
+});
+
+api.post("/invites/bulk", requirePMOrSystemAdmin, async (c) => {
+  const parsed = bulkInviteSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid member batch." }, 400);
+  }
+  const member = c.get("member");
+  const result = await createBulkInviteBatch(c.env.DB, member.workspace_id, parsed.data.members);
+  if ("error" in result) return c.json({ error: result.error }, 409);
+  return c.json({ invites: result.invites }, 201);
+});
+
+api.post("/invites", requirePMOrSystemAdmin, async (c) => {
   const body = await c.req.json().catch(() => null);
   const parsed = inviteSchema.safeParse(body);
   if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid invite" }, 400);
@@ -863,16 +1320,24 @@ api.post("/members/:id/password-reset", requirePM, async (c) => {
 api.get("/me", async (c) => {
   const member = c.get("member");
   const authMode = c.get("authMode");
+  const systemAdminHomeWorkspaceId = c.get("systemAdminHomeWorkspaceId");
   const workspace = await c.env.DB.prepare("SELECT name FROM workspaces WHERE id = ?")
     .bind(member.workspace_id)
     .first<{ name: string }>();
 
-  const extra: { devMembers?: Member[]; workspace_name?: string } = {
+  const extra: {
+    devMembers?: Member[];
+    workspace_name?: string;
+    system_admin_home_workspace_id?: number;
+  } = {
     workspace_name: workspace?.name,
   };
+  if (member.is_system_admin === 1) {
+    extra.system_admin_home_workspace_id = systemAdminHomeWorkspaceId;
+  }
   if (authMode === "dev") {
     const rows = await c.env.DB.prepare(
-      "SELECT id, name, email, username, role, workspace_id, preferred_language FROM members WHERE workspace_id = ? AND is_active = 1 ORDER BY CASE WHEN role = 'pm' THEN 0 ELSE 1 END, name ASC"
+      "SELECT id, name, email, username, role, workspace_id, is_system_admin, preferred_language FROM members WHERE workspace_id = ? AND is_active = 1 ORDER BY CASE WHEN role = 'pm' THEN 0 ELSE 1 END, name ASC"
     ).bind(member.workspace_id).all<Member>();
     extra.devMembers = rows.results;
   }
@@ -886,9 +1351,15 @@ api.patch("/preferences/language", async (c) => {
     return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid language preference." }, 400);
   }
   const member = c.get("member");
-  await c.env.DB.prepare(
-    "UPDATE members SET preferred_language = ? WHERE id = ? AND workspace_id = ? AND is_active = 1"
-  ).bind(parsed.data.language, member.id, member.workspace_id).run();
+  if (member.is_system_admin === 1) {
+    await c.env.DB.prepare(
+      "UPDATE members SET preferred_language = ? WHERE id = ? AND is_system_admin = 1 AND is_active = 1"
+    ).bind(parsed.data.language, member.id).run();
+  } else {
+    await c.env.DB.prepare(
+      "UPDATE members SET preferred_language = ? WHERE id = ? AND workspace_id = ? AND is_active = 1"
+    ).bind(parsed.data.language, member.id, member.workspace_id).run();
+  }
   return c.json({ language: parsed.data.language });
 });
 
@@ -1036,9 +1507,12 @@ api.delete("/class-schedules/:id", requirePM, async (c) => {
 api.get("/members", async (c) => {
   const member = c.get("member");
   const rows = await c.env.DB.prepare(
-    "SELECT id, name, email, username, role, workspace_id, preferred_language FROM members WHERE workspace_id = ? AND is_active = 1 ORDER BY CASE WHEN role = 'pm' THEN 0 ELSE 1 END, name ASC"
+    "SELECT id, name, email, username, role, workspace_id, is_system_admin, preferred_language FROM members WHERE workspace_id = ? AND is_active = 1 ORDER BY CASE WHEN role = 'pm' THEN 0 ELSE 1 END, name ASC"
   ).bind(member.workspace_id).all<Member>();
-  return c.json({ members: rows.results });
+  const workspaceMembers = [...rows.results];
+  const virtualOwner = await virtualSystemAdminForWorkspace(c.env.DB, member.workspace_id);
+  if (virtualOwner) workspaceMembers.unshift(virtualOwner);
+  return c.json({ members: workspaceMembers });
 });
 
 api.patch("/members/:id/role", requirePM, async (c) => {
@@ -1051,20 +1525,36 @@ api.patch("/members/:id/role", requirePM, async (c) => {
 
   const currentMember = c.get("member");
   const target = await c.env.DB.prepare(
-    "SELECT id, name, email, username, role, workspace_id FROM members WHERE id = ? AND workspace_id = ? AND is_active = 1"
+    "SELECT id, name, email, username, role, workspace_id, is_system_admin FROM members WHERE id = ? AND workspace_id = ? AND is_active = 1"
   )
     .bind(id, currentMember.workspace_id)
     .first<Member>();
   if (!target) return c.json({ error: "Member not found." }, 404);
+  if (target.is_system_admin === 1 && parsed.data.role !== "pm") {
+    return c.json({ error: "The system owner must remain a PM in their workspace." }, 409);
+  }
 
   if (parsed.data.role === "member" && target.role === "pm") {
     const result = await c.env.DB.prepare(
       `UPDATE members SET role = 'member'
        WHERE id = ? AND workspace_id = ? AND role = 'pm'
          AND is_active = 1
-         AND (SELECT COUNT(*) FROM members WHERE workspace_id = ? AND role = 'pm' AND is_active = 1) > 1`
+         AND (
+           (SELECT COUNT(*) FROM members
+            WHERE workspace_id = ? AND role = 'pm' AND is_active = 1) > 1
+           OR EXISTS (
+             SELECT 1 FROM members owner
+             WHERE owner.is_system_admin = 1 AND owner.is_active = 1
+               AND owner.workspace_id != ?
+           )
+         )`
     )
-      .bind(id, currentMember.workspace_id, currentMember.workspace_id)
+      .bind(
+        id,
+        currentMember.workspace_id,
+        currentMember.workspace_id,
+        currentMember.workspace_id
+      )
       .run();
     if (!result.meta.changes) {
       return c.json({ error: "The workspace must keep at least one PM." }, 409);
@@ -1146,11 +1636,14 @@ api.delete("/members/:id", requirePM, async (c) => {
   }
 
   const target = await c.env.DB.prepare(
-    "SELECT id, role FROM members WHERE id = ? AND workspace_id = ? AND is_active = 1"
+    "SELECT id, role, is_system_admin FROM members WHERE id = ? AND workspace_id = ? AND is_active = 1"
   )
     .bind(id, currentMember.workspace_id)
-    .first<{ id: number; role: "pm" | "member" }>();
+    .first<{ id: number; role: "pm" | "member"; is_system_admin: number }>();
   if (!target) return c.json({ error: "Member not found." }, 404);
+  if (target.is_system_admin === 1) {
+    return c.json({ error: "The system owner account cannot be removed." }, 409);
+  }
 
   const result = await c.env.DB.prepare(
     `UPDATE members SET is_active = 0
@@ -1158,9 +1651,20 @@ api.delete("/members/:id", requirePM, async (c) => {
        AND (role != 'pm' OR (
          SELECT COUNT(*) FROM members
          WHERE workspace_id = ? AND role = 'pm' AND is_active = 1
-       ) > 1)`
+       ) > 1 OR (
+         role = 'pm' AND EXISTS (
+           SELECT 1 FROM members owner
+           WHERE owner.is_system_admin = 1 AND owner.is_active = 1
+             AND owner.workspace_id != ?
+         )
+       ))`
   )
-    .bind(id, currentMember.workspace_id, currentMember.workspace_id)
+    .bind(
+      id,
+      currentMember.workspace_id,
+      currentMember.workspace_id,
+      currentMember.workspace_id
+    )
     .run();
   if (!result.meta.changes) {
     if (target.role === "pm") {
@@ -1230,9 +1734,11 @@ api.post("/help-requests", async (c) => {
   }
 
   const recipient = await c.env.DB.prepare(
-    "SELECT id FROM members WHERE id = ? AND workspace_id = ? AND is_active = 1"
+    `SELECT id FROM members
+     WHERE is_active = 1
+       AND ((id = ? AND workspace_id = ?) OR (id = ? AND is_system_admin = 1))`
   )
-    .bind(parsed.data.recipient_id, member.workspace_id)
+    .bind(parsed.data.recipient_id, member.workspace_id, parsed.data.recipient_id)
     .first<{ id: number }>();
   if (!recipient) return c.json({ error: "Teammate not found." }, 404);
   if (parsed.data.task_id !== null) {
@@ -1554,7 +2060,9 @@ api.post("/tasks", requirePM, async (c) => {
 
   const assigneePlaceholders = assignee_ids.map(() => "?").join(", ");
   const assignees = await c.env.DB.prepare(
-    `SELECT id FROM members WHERE workspace_id = ? AND is_active = 1 AND id IN (${assigneePlaceholders})`
+    `SELECT id FROM members
+     WHERE ((workspace_id = ? AND is_active = 1) OR (is_system_admin = 1 AND is_active = 1))
+       AND id IN (${assigneePlaceholders})`
   )
     .bind(member.workspace_id, ...assignee_ids)
     .all<{ id: number }>();
@@ -1702,7 +2210,9 @@ api.patch("/tasks/:id", async (c) => {
   ) {
     const placeholders = nextAssigneeIds.map(() => "?").join(", ");
     const targetMembers = await c.env.DB.prepare(
-      `SELECT id FROM members WHERE workspace_id = ? AND is_active = 1 AND id IN (${placeholders})`
+      `SELECT id FROM members
+       WHERE ((workspace_id = ? AND is_active = 1) OR (is_system_admin = 1 AND is_active = 1))
+         AND id IN (${placeholders})`
     )
       .bind(member.workspace_id, ...nextAssigneeIds)
       .all<{ id: number }>();
@@ -1932,7 +2442,7 @@ api.get("/progress", async (c) => {
   const member = c.get("member");
   const [membersRes, projectsRes, tasksRes] = await Promise.all([
     c.env.DB.prepare(
-      "SELECT id, name, email, username, role, workspace_id FROM members WHERE workspace_id = ? AND is_active = 1 ORDER BY CASE WHEN role = 'pm' THEN 0 ELSE 1 END, name ASC"
+      "SELECT id, name, email, username, role, workspace_id, is_system_admin FROM members WHERE workspace_id = ? AND is_active = 1 ORDER BY CASE WHEN role = 'pm' THEN 0 ELSE 1 END, name ASC"
     ).bind(member.workspace_id).all<Member>(),
     c.env.DB.prepare(
       "SELECT id, name, semester, deadline FROM projects WHERE workspace_id = ? ORDER BY COALESCE(deadline, '9999-12-31') ASC, id DESC"
@@ -1960,7 +2470,10 @@ api.get("/progress", async (c) => {
     enrichTaskWithAssignees(row, assigneesByTask, now)
   );
 
-  const members: MemberProgress[] = membersRes.results.map((m) => {
+  const workspaceMembers = [...membersRes.results];
+  const virtualOwner = await virtualSystemAdminForWorkspace(c.env.DB, member.workspace_id);
+  if (virtualOwner) workspaceMembers.unshift(virtualOwner);
+  const members: MemberProgress[] = workspaceMembers.map((m) => {
     const owned = enrichedTasks.filter((t) => t.assignee_ids?.includes(m.id));
     const total = owned.length;
     const done = owned.filter((t) => t.status === "done").length;
@@ -1977,6 +2490,7 @@ api.get("/progress", async (c) => {
       email: m.email,
       username: m.username ?? null,
       role: m.role,
+      is_system_admin: m.is_system_admin ?? 0,
       total,
       done,
       doing,
@@ -2040,6 +2554,248 @@ api.get("/progress", async (c) => {
   });
 });
 
+api.get("/admin/dashboard", requireSystemAdmin, async (c) => {
+  const workspaceParam = c.req.query("workspace_id") ?? "all";
+  let selectedWorkspaceId: number | null = null;
+  if (workspaceParam !== "all") {
+    selectedWorkspaceId = parsePositiveIntId(workspaceParam);
+    if (!selectedWorkspaceId) return c.json({ error: "Invalid workspace_id." }, 400);
+    const activeWorkspace = await c.env.DB.prepare(
+      "SELECT id FROM workspaces WHERE id = ? AND archived_at IS NULL"
+    ).bind(selectedWorkspaceId).first<{ id: number }>();
+    if (!activeWorkspace) return c.json({ error: "Active workspace not found." }, 404);
+  }
+
+  const workspacesQuery = selectedWorkspaceId === null
+    ? c.env.DB.prepare(
+        `SELECT w.id, w.name FROM workspaces w
+         WHERE w.archived_at IS NULL
+         ORDER BY w.name COLLATE NOCASE, w.id`
+      )
+    : c.env.DB.prepare(
+        `SELECT w.id, w.name FROM workspaces w
+         WHERE w.id = ? AND w.archived_at IS NULL`
+      ).bind(selectedWorkspaceId);
+  const workspacesResult = await workspacesQuery.all<{ id: number; name: string }>();
+  const workspaces = workspacesResult.results;
+  const workspaceIds = workspaces.map((workspace) => workspace.id);
+  const workspacePlaceholders = workspaceIds.length
+    ? workspaceIds.map(() => "?").join(", ")
+    : "NULL";
+
+  const [membersResult, projectsResult, taskRowsResult, classSchedulesResult] =
+    workspaceIds.length
+      ? await Promise.all([
+          c.env.DB.prepare(
+            `SELECT m.id, m.name, m.email, m.username, m.role, m.workspace_id,
+                    m.is_system_admin, m.preferred_language, w.name AS workspace_name
+             FROM members m
+             INNER JOIN workspaces w ON w.id = m.workspace_id
+             WHERE m.workspace_id IN (${workspacePlaceholders})
+               AND m.is_active = 1 AND w.archived_at IS NULL
+             ORDER BY w.name COLLATE NOCASE, CASE WHEN m.role = 'pm' THEN 0 ELSE 1 END, m.name COLLATE NOCASE`
+          ).bind(...workspaceIds).all<Member & { workspace_name: string }>(),
+          c.env.DB.prepare(
+            `SELECT p.id, p.name, p.semester, p.deadline, p.workspace_id,
+                    w.name AS workspace_name,
+                    (SELECT COUNT(*) FROM files f
+                     WHERE f.project_id = p.id AND f.workspace_id = p.workspace_id) AS file_count
+             FROM projects p
+             INNER JOIN workspaces w ON w.id = p.workspace_id
+             WHERE p.workspace_id IN (${workspacePlaceholders})
+               AND w.archived_at IS NULL
+             ORDER BY w.name COLLATE NOCASE, COALESCE(p.deadline, '9999-12-31'), p.id DESC`
+          ).bind(...workspaceIds).all<Project & {
+            workspace_id: number;
+            workspace_name: string;
+            file_count: number;
+          }>(),
+          c.env.DB.prepare(
+            `SELECT t.id, t.project_id, t.assignee_id, t.title, t.matkul, t.status,
+                    t.proof_url, t.review_status, t.review_requested_at, t.reviewed_by,
+                    t.reviewed_at, t.review_comment, t.due_date, t.updated_at,
+                    p.name AS project_name, p.semester AS project_semester,
+                    p.workspace_id, w.name AS workspace_name,
+                    m.name AS assignee_name, m.email AS assignee_email
+             FROM tasks t
+             INNER JOIN projects p ON p.id = t.project_id
+             INNER JOIN workspaces w ON w.id = p.workspace_id
+             INNER JOIN members m ON m.id = t.assignee_id
+             WHERE p.workspace_id IN (${workspacePlaceholders})
+               AND w.archived_at IS NULL
+             ORDER BY w.name COLLATE NOCASE, CASE t.status WHEN 'done' THEN 1 ELSE 0 END,
+                      COALESCE(t.due_date, '9999-12-31'), t.id DESC`
+          ).bind(...workspaceIds).all<TaskRow & {
+            workspace_id: number;
+            workspace_name: string;
+          }>(),
+          c.env.DB.prepare(
+            `SELECT cs.id, cs.workspace_id, w.name AS workspace_name, cs.matkul,
+                    cs.weekday, cs.start_time, cs.start_date, cs.end_date,
+                    cs.occurrence_limit, cs.updated_at
+             FROM class_schedules cs
+             INNER JOIN workspaces w ON w.id = cs.workspace_id
+             WHERE cs.workspace_id IN (${workspacePlaceholders})
+               AND w.archived_at IS NULL
+             ORDER BY w.name COLLATE NOCASE, cs.weekday, cs.start_time, cs.matkul COLLATE NOCASE`
+          ).bind(...workspaceIds).all<ClassScheduleRow>(),
+        ])
+      : [
+          { results: [] as Array<Member & { workspace_name: string }> },
+          { results: [] as Array<Project & {
+            workspace_id: number;
+            workspace_name: string;
+            file_count: number;
+          }> },
+          { results: [] as Array<TaskRow & {
+            workspace_id: number;
+            workspace_name: string;
+          }> },
+          { results: [] as ClassScheduleRow[] },
+        ];
+
+  const assigneeRows = workspaceIds.length
+    ? await c.env.DB.prepare(
+        `SELECT ta.task_id, m.id, m.name, m.email
+         FROM task_assignees ta
+         INNER JOIN tasks t ON t.id = ta.task_id
+         INNER JOIN projects p ON p.id = t.project_id
+         INNER JOIN workspaces w ON w.id = p.workspace_id
+         INNER JOIN members m ON m.id = ta.member_id
+         WHERE p.workspace_id IN (${workspacePlaceholders})
+           AND w.archived_at IS NULL
+         ORDER BY m.name COLLATE NOCASE ASC`
+      ).bind(...workspaceIds).all<{
+        task_id: number;
+        id: number;
+        name: string;
+        email: string;
+      }>()
+    : { results: [] as Array<{
+        task_id: number;
+        id: number;
+        name: string;
+        email: string;
+      }> };
+  const assigneesByTask = new Map<number, Array<{ id: number; name: string; email: string }>>();
+  for (const assignee of assigneeRows.results) {
+    const list = assigneesByTask.get(assignee.task_id) ?? [];
+    list.push({ id: assignee.id, name: assignee.name, email: assignee.email });
+    assigneesByTask.set(assignee.task_id, list);
+  }
+
+  const now = new Date();
+  const tasks = taskRowsResult.results.map((row) => ({
+    ...enrichTaskWithAssignees(row, assigneesByTask, now),
+    workspace_id: row.workspace_id,
+    workspace_name: row.workspace_name,
+  }));
+  const tasksByProject = new Map<number, typeof tasks>();
+  for (const task of tasks) {
+    const list = tasksByProject.get(task.project_id) ?? [];
+    list.push(task);
+    tasksByProject.set(task.project_id, list);
+  }
+
+  const projects = projectsResult.results.map((project) => {
+    const projectTasks = tasksByProject.get(project.id) ?? [];
+    const total = projectTasks.length;
+    const done = projectTasks.filter((task) => task.status === "done").length;
+    const doing = projectTasks.filter((task) => task.status === "doing").length;
+    const todo = projectTasks.filter((task) => task.status === "todo").length;
+    const overdue = projectTasks.filter((task) => task.is_overdue).length;
+    const stale = projectTasks.filter((task) => task.is_stale).length;
+    const { percentage, label } = computeProgressLabel(done, total);
+    return { ...project, total, done, doing, todo, overdue, stale, percentage, label };
+  });
+
+  const members = [...membersResult.results];
+  const adminMember = c.get("member");
+  const adminHomeWorkspaceId = c.get("systemAdminHomeWorkspaceId");
+  if (adminMember.is_system_admin === 1) {
+    for (const workspace of workspaces) {
+      if (workspace.id === adminHomeWorkspaceId) continue;
+      members.push({
+        ...adminMember,
+        workspace_id: workspace.id,
+        workspace_name: workspace.name,
+        role: "pm",
+        is_system_admin: 1,
+      });
+    }
+  }
+  const memberProgress: MemberProgress[] = members.map((member) => {
+    const owned = tasks.filter((task) => task.assignee_ids.includes(member.id));
+    const total = owned.length;
+    const done = owned.filter((task) => task.status === "done").length;
+    const doing = owned.filter((task) => task.status === "doing").length;
+    const todo = owned.filter((task) => task.status === "todo").length;
+    const overdue = owned.filter((task) => task.is_overdue).length;
+    const stale = owned.filter((task) => task.is_stale).length;
+    const open_tasks = owned.filter((task) => task.status !== "done");
+    const { percentage, label } = computeProgressLabel(done, total);
+    return {
+      ...member,
+      total,
+      done,
+      doing,
+      todo,
+      overdue,
+      stale,
+      percentage,
+      label,
+      open_tasks,
+    };
+  });
+
+  const totalTasks = tasks.length;
+  const doneTasks = tasks.filter((task) => task.status === "done").length;
+  const overdueTasks = tasks.filter((task) => task.is_overdue).length;
+  const staleTasks = tasks.filter((task) => task.is_stale).length;
+  const overall = computeProgressLabel(doneTasks, totalTasks);
+  const projectProgress: ProjectProgress[] = projects.map((project) => ({
+    id: project.id,
+    name: project.name,
+    workspace_id: project.workspace_id,
+    workspace_name: project.workspace_name,
+    semester: project.semester,
+    deadline: project.deadline,
+    total: project.total,
+    done: project.done,
+    doing: project.doing,
+    todo: project.todo,
+    overdue: project.overdue,
+    stale: project.stale,
+    percentage: project.percentage,
+    label: project.label,
+  }));
+
+  return c.json({
+    workspace_id: selectedWorkspaceId ?? "all",
+    workspaces,
+    progress: {
+      summary: {
+        total_tasks: totalTasks,
+        done_tasks: doneTasks,
+        open_tasks: totalTasks - doneTasks,
+        overdue_tasks: overdueTasks,
+        stale_tasks: staleTasks,
+        late_members: memberProgress.filter((member) => member.overdue > 0).length,
+        total_projects: projects.length,
+        total_members: members.length,
+        percentage: overall.percentage,
+        label: overall.label,
+      },
+      members: memberProgress,
+      projects: projectProgress,
+    },
+    members,
+    projects,
+    tasks,
+    class_schedules: classSchedulesResult.results,
+  });
+});
+
 // GET /api/files (search by q, filter by project_id and type)
 function normalizeFileSearchValue(value: string | null | undefined): string {
   return (value ?? "")
@@ -2082,9 +2838,25 @@ api.get("/files", async (c) => {
   const q = c.req.query("q")?.trim() ?? "";
   const projectIdParam = c.req.query("project_id");
   const typeParam = c.req.query("type")?.trim() ?? "";
+  const workspaceIdParam = c.req.query("workspace_id");
+  let workspaceId = member.workspace_id;
+  let showAllWorkspaces = false;
 
-  const conditions: string[] = ["f.workspace_id = ?"];
-  const params: Array<string | number> = [member.workspace_id];
+  if (workspaceIdParam) {
+    if (member.is_system_admin !== 1) {
+      return c.json({ error: "Only the system owner can view all workspace Vaults." }, 403);
+    }
+    if (workspaceIdParam === "all") {
+      showAllWorkspaces = true;
+    } else {
+      const requestedWorkspaceId = parsePositiveIntId(workspaceIdParam);
+      if (!requestedWorkspaceId) return c.json({ error: "Invalid workspace_id." }, 400);
+      workspaceId = requestedWorkspaceId;
+    }
+  }
+
+  const conditions: string[] = showAllWorkspaces ? [] : ["f.workspace_id = ?"];
+  const params: Array<string | number> = showAllWorkspaces ? [] : [workspaceId];
 
   if (projectIdParam) {
     if (projectIdParam === "unassigned") {
@@ -2109,6 +2881,7 @@ api.get("/files", async (c) => {
     SELECT
       f.id,
       f.project_id,
+      f.workspace_id,
       f.uploaded_by,
       f.title,
       f.matkul,
@@ -2117,10 +2890,12 @@ api.get("/files", async (c) => {
       f.repo_url,
       p.name AS project_name,
       p.semester AS project_semester,
-      m.name AS uploaded_by_name
+      m.name AS uploaded_by_name,
+      w.name AS workspace_name
     FROM files f
     LEFT JOIN projects p ON p.id = f.project_id
     LEFT JOIN members m ON m.id = f.uploaded_by
+    INNER JOIN workspaces w ON w.id = f.workspace_id
     ${whereClause}
     ORDER BY f.id DESC
   `;
@@ -2154,6 +2929,7 @@ api.post("/files", async (c) => {
   }
 
   const {
+    workspace_id: requestedWorkspaceId,
     project_id = null,
     title,
     matkul = null,
@@ -2161,12 +2937,20 @@ api.post("/files", async (c) => {
     drive_url = null,
     repo_url = null,
   } = parsed.data;
+  const workspaceId = requestedWorkspaceId ?? member.workspace_id;
+  if (workspaceId !== member.workspace_id && member.is_system_admin !== 1) {
+    return c.json({ error: "Only the system owner can add files to another workspace." }, 403);
+  }
+  const workspace = await c.env.DB.prepare(
+    "SELECT id FROM workspaces WHERE id = ?"
+  ).bind(workspaceId).first<{ id: number }>();
+  if (!workspace) return c.json({ error: "Workspace not found." }, 404);
 
   if (project_id !== null) {
     const project = await c.env.DB.prepare(
       "SELECT id FROM projects WHERE id = ? AND workspace_id = ?"
     )
-      .bind(project_id, member.workspace_id)
+      .bind(project_id, workspaceId)
       .first<{ id: number }>();
     if (!project) {
       return c.json({ error: "Project not found" }, 404);
@@ -2184,7 +2968,7 @@ api.post("/files", async (c) => {
       type ?? null,
       drive_url ?? null,
       repo_url ?? null,
-      member.workspace_id
+      workspaceId
     )
     .run();
 
@@ -2192,10 +2976,11 @@ api.post("/files", async (c) => {
     `SELECT
       f.id, f.project_id, f.uploaded_by, f.title, f.matkul, f.type, f.drive_url, f.repo_url,
       p.name AS project_name, p.semester AS project_semester,
-      m.name AS uploaded_by_name
+      m.name AS uploaded_by_name, f.workspace_id, w.name AS workspace_name
      FROM files f
      LEFT JOIN projects p ON p.id = f.project_id
      LEFT JOIN members m ON m.id = f.uploaded_by
+     INNER JOIN workspaces w ON w.id = f.workspace_id
      WHERE f.id = ?`
   )
     .bind(result.meta.last_row_id)
@@ -2205,7 +2990,7 @@ api.post("/files", async (c) => {
 });
 
 // PATCH /api/files/:id (PM only)
-api.patch("/files/:id", requirePM, async (c) => {
+api.patch("/files/:id", requirePMOrSystemAdmin, async (c) => {
   const member = c.get("member");
   const id = parsePositiveIntId(c.req.param("id"));
   if (!id) {
@@ -2225,13 +3010,16 @@ api.patch("/files/:id", requirePM, async (c) => {
   }
 
   const existing = await c.env.DB.prepare(
-    "SELECT id, project_id, title, matkul, type, drive_url, repo_url FROM files WHERE id = ? AND workspace_id = ?"
+    "SELECT id, workspace_id, project_id, title, matkul, type, drive_url, repo_url FROM files WHERE id = ?"
   )
-    .bind(id, member.workspace_id)
+    .bind(id)
     .first<FileRow>();
-  if (!existing) {
+  if (!existing || (
+    existing.workspace_id !== member.workspace_id && member.is_system_admin !== 1
+  )) {
     return c.json({ error: "Vault entry not found" }, 404);
   }
+  const fileWorkspaceId = existing.workspace_id ?? member.workspace_id;
 
   const updates = parsed.data;
   const projectId =
@@ -2255,7 +3043,7 @@ api.patch("/files/:id", requirePM, async (c) => {
     const project = await c.env.DB.prepare(
       "SELECT id FROM projects WHERE id = ? AND workspace_id = ?"
     )
-      .bind(projectId, member.workspace_id)
+      .bind(projectId, fileWorkspaceId)
       .first<{ id: number }>();
     if (!project) {
       return c.json({ error: "Project not found" }, 404);
@@ -2273,7 +3061,7 @@ api.patch("/files/:id", requirePM, async (c) => {
       driveUrl,
       repoUrl,
       id,
-      member.workspace_id
+      fileWorkspaceId
     )
     .run();
 
@@ -2281,31 +3069,39 @@ api.patch("/files/:id", requirePM, async (c) => {
     `SELECT
       f.id, f.project_id, f.uploaded_by, f.title, f.matkul, f.type, f.drive_url, f.repo_url,
       p.name AS project_name, p.semester AS project_semester,
-      m.name AS uploaded_by_name
+      m.name AS uploaded_by_name, f.workspace_id, w.name AS workspace_name
      FROM files f
      LEFT JOIN projects p ON p.id = f.project_id
      LEFT JOIN members m ON m.id = f.uploaded_by
+     INNER JOIN workspaces w ON w.id = f.workspace_id
      WHERE f.id = ? AND f.workspace_id = ?`
   )
-    .bind(id, member.workspace_id)
+    .bind(id, fileWorkspaceId)
     .first<FileRow>();
 
   return c.json({ file: updated });
 });
 
 // DELETE /api/files/:id (PM only)
-api.delete("/files/:id", requirePM, async (c) => {
+api.delete("/files/:id", requirePMOrSystemAdmin, async (c) => {
   const member = c.get("member");
   const id = parsePositiveIntId(c.req.param("id"));
   if (!id) {
     return c.json({ error: "Invalid file id" }, 400);
   }
 
+  const file = await c.env.DB.prepare(
+    "SELECT workspace_id FROM files WHERE id = ?"
+  ).bind(id).first<{ workspace_id: number }>();
+  if (
+    !file ||
+    (file.workspace_id !== member.workspace_id && member.is_system_admin !== 1)
+  ) {
+    return c.json({ error: "File not found" }, 404);
+  }
   const result = await c.env.DB.prepare(
     "DELETE FROM files WHERE id = ? AND workspace_id = ?"
-  )
-    .bind(id, member.workspace_id)
-    .run();
+  ).bind(id, file.workspace_id).run();
 
   if (!result.meta.changes) {
     return c.json({ error: "File not found" }, 404);

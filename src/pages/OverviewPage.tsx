@@ -17,6 +17,13 @@ import { CreateProjectDialog } from "@/components/CreateProjectDialog";
 import { CreateTaskDialog } from "@/components/CreateTaskDialog";
 import { InviteMemberDialog } from "@/components/InviteMemberDialog";
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
   CountUp,
   Digit,
   E_INOUT,
@@ -53,7 +60,8 @@ export type AppTab =
   | "team"
   | "vault"
   | "help"
-  | "settings";
+  | "settings"
+  | "workspaces";
 
 function StatCard({
   title,
@@ -434,6 +442,11 @@ export function OverviewPage({
   onTracker,
   onNavigate,
   onRefresh,
+  dashboardWorkspaceId = "all",
+  dashboardWorkspaces = [],
+  onDashboardWorkspaceChange,
+  adminDashboardLoading = false,
+  adminDashboardError = null,
 }: {
   me: Member;
   q: string;
@@ -447,9 +460,22 @@ export function OverviewPage({
   onTracker: (action: "toggle" | "stop") => void;
   onNavigate: (tab: AppTab) => void;
   onRefresh: () => Promise<void>;
+  dashboardWorkspaceId?: string;
+  dashboardWorkspaces?: Array<{ id: number; name: string }>;
+  onDashboardWorkspaceChange?: (workspaceId: string) => void;
+  adminDashboardLoading?: boolean;
+  adminDashboardError?: string | null;
 }) {
   const { t, language } = useLanguage();
   const isPM = me.role === "pm";
+  const isSystemAdmin = me.is_system_admin === 1;
+  const canManageDashboard =
+    isPM && (!isSystemAdmin || dashboardWorkspaceId === String(me.workspace_id));
+  const dashboardWorkspaceName =
+    dashboardWorkspaceId === "all"
+      ? t("General")
+      : dashboardWorkspaces.find((workspace) => String(workspace.id) === dashboardWorkspaceId)?.name
+        ?? "";
   const needle = q.trim().toLowerCase();
   const { summary } = progress;
   const todayDate = jakartaDateTime().date;
@@ -465,7 +491,9 @@ export function OverviewPage({
       .map((task) => ({
         id: `task-${task.id}`,
         title: task.title,
-        subtitle: task.project_name,
+        subtitle: task.workspace_name
+          ? `${task.project_name} · ${task.workspace_name} (#${task.workspace_id})`
+          : task.project_name,
         target: "my-tasks" as const,
       })),
     ...projects
@@ -473,7 +501,9 @@ export function OverviewPage({
       .map((project) => ({
         id: `project-${project.id}`,
         title: project.name,
-        subtitle: t("Project deadline"),
+        subtitle: project.workspace_name
+          ? `${t("Project deadline")} · ${project.workspace_name} (#${project.workspace_id})`
+          : t("Project deadline"),
         target: "projects" as const,
       })),
   ].filter((item) => !needle || `${item.title} ${item.subtitle}`.toLowerCase().includes(needle));
@@ -521,13 +551,38 @@ export function OverviewPage({
       <ViewHead
         title={t("Dashboard")}
         sub={
-          isPM
+          isSystemAdmin
+            ? dashboardWorkspaceId === "all"
+              ? t("General overview across all active groups.")
+              : t("Focused dashboard for {group}.", { group: dashboardWorkspaceName })
+            : isPM
             ? t("Welcome back, {name}. Everything your team is shipping, in one calm place.", { name: me.name })
             : t("Welcome back, {name}. Track your assignments, deadlines, and team progress.", { name: me.name })
         }
         id="fy-h-overview"
       >
-        {isPM ? (
+        {isSystemAdmin && onDashboardWorkspaceChange && (
+          <Select
+            value={dashboardWorkspaceId}
+            onValueChange={onDashboardWorkspaceChange}
+          >
+            <SelectTrigger
+              className="h-11 w-52 rounded-full bg-card"
+              aria-label={t("Dashboard group")}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">{t("General — all active groups")}</SelectItem>
+              {dashboardWorkspaces.map((workspace) => (
+                <SelectItem key={workspace.id} value={String(workspace.id)}>
+                  {workspace.name} (#{workspace.id})
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
+        {canManageDashboard ? (
           <>
             <CreateProjectDialog
               onCreated={onRefresh}
@@ -560,6 +615,20 @@ export function OverviewPage({
           </>
         )}
       </ViewHead>
+
+      {isSystemAdmin && adminDashboardLoading && (
+        <p role="status" className="mb-4 text-sm text-muted-foreground">
+          {t("Loading dashboard data…")}
+        </p>
+      )}
+      {isSystemAdmin && adminDashboardError && (
+        <p
+          role="alert"
+          className="mb-4 rounded-xl border border-[var(--fy-rose)]/30 bg-[var(--fy-rose-bg)] px-4 py-2.5 text-sm font-medium text-[var(--fy-rose)]"
+        >
+          {adminDashboardError}
+        </p>
+      )}
 
       <div className={`fy-grid${hasRunningProject ? "" : " fy-grid-no-activity"}`}>
         <StatCard
@@ -614,7 +683,12 @@ export function OverviewPage({
           note={
             (isPM ? summary.overdue_tasks : myOverdueCount) > 0
               ? isPM
-                ? t("{count} anggota terlambat", { count: summary.late_members })
+                ? t(
+                    summary.late_members === 1
+                      ? "{count} member overdue"
+                      : "{count} members overdue",
+                    { count: summary.late_members }
+                  )
                 : t("Needs attention")
               : t("Everyone on schedule")
           }
@@ -648,7 +722,11 @@ export function OverviewPage({
                 {urgentTask.title}
               </p>
               <p className="mb-5 mt-2 text-[13.5px] text-muted-foreground">
-                {urgentTask.project_name} · {t("Due")}{" "}
+                {urgentTask.project_name}
+                {isSystemAdmin && dashboardWorkspaceId === "all" && urgentTask.workspace_name
+                  ? ` · ${urgentTask.workspace_name} (#${urgentTask.workspace_id})`
+                  : ""}
+                {" · "}{t("Due")}{" "}
                 {urgentTask.due_date
                   ? formatShortDate(urgentTask.due_date, language === "id" ? "id-ID" : "en-US")
                   : t("No due date")}
@@ -694,6 +772,9 @@ export function OverviewPage({
                         <span className="block truncate text-sm font-semibold">{classItem.matkul}</span>
                         <span className="mt-0.5 block text-xs text-muted-foreground">
                           {classItem.start_time} WIB
+                          {isSystemAdmin && dashboardWorkspaceId === "all" && classItem.workspace_name
+                            ? ` · ${classItem.workspace_name} (#${classItem.workspace_id})`
+                            : ""}
                         </span>
                       </button>
                     </li>
@@ -737,7 +818,7 @@ export function OverviewPage({
           <FernlyCard area="pr" className="fy-grow flex flex-col" label={t("Projects")}>
             <div className="flex items-center justify-between gap-3">
               <FernlyCardTitle>{t("Projects")}</FernlyCardTitle>
-              {isPM ? (
+              {canManageDashboard ? (
                 <CreateProjectDialog
                   onCreated={onRefresh}
                   trigger={
@@ -753,10 +834,10 @@ export function OverviewPage({
               ) : (
                 <button
                   type="button"
-                  onClick={() => onNavigate("projects")}
+                  onClick={() => onNavigate(isSystemAdmin ? "workspaces" : "projects")}
                   className="fy-chip fy-focus inline-flex h-9 flex-none cursor-pointer items-center gap-1 whitespace-nowrap rounded-full px-3.5 text-sm font-medium transition-colors"
                 >
-                  {t("All")}
+                  {t(isSystemAdmin ? "Manage groups" : "All")}
                   <ArrowUpRight className="h-3.5 w-3.5" />
                 </button>
               )}
@@ -785,6 +866,11 @@ export function OverviewPage({
                         <span className="block truncate text-[15px] font-medium leading-[1.3]">
                           <Highlight text={p.name} q={q} />
                         </span>
+                        {isSystemAdmin && dashboardWorkspaceId === "all" && p.workspace_name && (
+                          <span className="mt-0.5 block truncate text-[11px] font-semibold text-[var(--fy-700)]">
+                            {p.workspace_name} (#{p.workspace_id})
+                          </span>
+                        )}
                         <span className="block text-xs text-[var(--fy-faint)]">
                           {p.deadline
                             ? `${t("Due")} ${formatShortDate(p.deadline, language === "id" ? "id-ID" : "en-US")}`
@@ -880,7 +966,7 @@ export function OverviewPage({
         <FernlyCard area="tm" label={t("Team collaboration")}>
           <div className="flex items-center justify-between gap-3">
             <FernlyCardTitle>{t("Team Collaboration")}</FernlyCardTitle>
-            {isPM ? (
+            {canManageDashboard ? (
               <CreateTaskDialog
                 projects={projects}
                 members={members}
@@ -899,10 +985,10 @@ export function OverviewPage({
             ) : (
               <button
                 type="button"
-                onClick={() => onNavigate("team")}
+                onClick={() => onNavigate(isSystemAdmin ? "workspaces" : "team")}
                 className="fy-chip fy-focus inline-flex h-9 flex-none cursor-pointer items-center gap-1 whitespace-nowrap rounded-full px-3.5 text-sm font-medium transition-colors"
               >
-                {t("Team")}
+                {t(isSystemAdmin ? "Manage groups" : "Team")}
                 <ArrowUpRight className="h-3.5 w-3.5" />
               </button>
             )}
@@ -950,6 +1036,11 @@ export function OverviewPage({
                             PM
                           </span>
                         ) : null}
+                        {isSystemAdmin && dashboardWorkspaceId === "all" && m.workspace_name && (
+                          <span className="ml-1.5 text-[11px] font-semibold text-[var(--fy-700)]">
+                            · {m.workspace_name} (#{m.workspace_id})
+                          </span>
+                        )}
                       </span>
                       <span className="truncate text-[12.5px] text-[var(--fy-faint)]">
                         {activeTask ? (

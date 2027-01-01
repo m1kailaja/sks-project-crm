@@ -19,6 +19,7 @@ import {
 import {
   AlertTriangle,
   Bell,
+  Building2,
   CalendarDays,
   Ellipsis,
   Flag,
@@ -28,7 +29,6 @@ import {
   LayoutDashboard,
   LifeBuoy,
   Moon,
-  RefreshCw,
   Search,
   Settings,
   SquareCheckBig,
@@ -38,6 +38,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { CelebrationOverlay } from "@/components/Celebration";
+import { AppSkeleton } from "@/components/AppSkeleton";
 import {
   E_IN,
   E_INOUT,
@@ -54,8 +55,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { api, ApiError, setStoredDevEmail } from "@/lib/api";
+import {
+  api,
+  ApiError,
+  setStoredDevEmail,
+  setStoredWorkspaceContext,
+} from "@/lib/api";
 import type {
+  AdminDashboardData,
   ClassSchedule,
   Member,
   ProgressResponse,
@@ -74,6 +81,7 @@ import { LandingPage, LoginPage, SetupPage } from "@/pages/PublicPages";
 import { SettingsPage } from "@/pages/SettingsPage";
 import { TeamPage } from "@/pages/TeamPage";
 import { VaultPage } from "@/pages/VaultPage";
+import { WorkspacesPage } from "@/pages/WorkspacesPage";
 
 type Theme = "light" | "dark";
 
@@ -102,6 +110,7 @@ const NAV_GROUPS: Array<{ id: string; label: string; items: NavItem[] }> = [
     items: [
       { id: "help", label: "Ask for help", icon: LifeBuoy },
       { id: "settings", label: "Settings", icon: Settings },
+      { id: "workspaces", label: "Workspaces", icon: Building2 },
     ],
   },
 ];
@@ -109,10 +118,77 @@ const NAV_GROUPS: Array<{ id: string; label: string; items: NavItem[] }> = [
 const NAV_ITEMS = NAV_GROUPS.flatMap((g) => g.items);
 const PHONE_MAIN_IDS: AppTab[] = ["overview", "my-tasks", "calendar"];
 const PHONE_MAIN = NAV_ITEMS.filter((n) => PHONE_MAIN_IDS.includes(n.id));
-const PHONE_MORE = NAV_GROUPS.map((g) => ({
-  ...g,
-  items: g.items.filter((n) => !PHONE_MAIN_IDS.includes(n.id)),
-})).filter((g) => g.items.length > 0);
+
+function isAppTab(value: string | null): value is AppTab {
+  return value !== null && NAV_ITEMS.some((item) => item.id === value);
+}
+
+type AdminTaskContext = { workspaceId: number; taskId: number };
+
+function readAdminTaskContext(): AdminTaskContext | null {
+  const params = new URLSearchParams(window.location.search);
+  if (params.get("tab") !== "my-tasks") return null;
+  const workspaceId = Number(params.get("admin_group"));
+  const taskId = Number(params.get("task"));
+  return Number.isSafeInteger(workspaceId) && workspaceId > 0
+    && Number.isSafeInteger(taskId) && taskId > 0
+    ? { workspaceId, taskId }
+    : null;
+}
+
+function scopeAdminDashboard(
+  dashboard: AdminDashboardData,
+  workspaceId: number | "all"
+): AdminDashboardData {
+  if (workspaceId === "all") return dashboard;
+  const tasks = dashboard.tasks.filter((task) => task.workspace_id === workspaceId);
+  const projects = dashboard.projects.filter((project) => project.workspace_id === workspaceId);
+  const members = dashboard.members.filter((member) => member.workspace_id === workspaceId);
+  const progressMembers = dashboard.progress.members.filter(
+    (member) => member.workspace_id === workspaceId
+  );
+  const progressProjects = dashboard.progress.projects.filter(
+    (project) => project.workspace_id === workspaceId
+  );
+  const doneTasks = tasks.filter((task) => task.status === "done").length;
+  const percentage = tasks.length ? Math.round((doneTasks / tasks.length) * 100) : null;
+  return {
+    ...dashboard,
+    workspace_id: workspaceId,
+    workspaces: dashboard.workspaces.filter((workspace) => workspace.id === workspaceId),
+    tasks,
+    projects,
+    members,
+    class_schedules: dashboard.class_schedules.filter(
+      (schedule) => schedule.workspace_id === workspaceId
+    ),
+    progress: {
+      summary: {
+        total_tasks: tasks.length,
+        done_tasks: doneTasks,
+        open_tasks: tasks.length - doneTasks,
+        overdue_tasks: tasks.filter((task) => task.is_overdue).length,
+        stale_tasks: tasks.filter((task) => task.is_stale).length,
+        late_members: progressMembers.filter((member) => member.overdue > 0).length,
+        total_projects: projects.length,
+        total_members: members.length,
+        percentage,
+        label: percentage === null
+          ? "No tasks yet"
+          : `${doneTasks} / ${tasks.length} (${percentage}%)`,
+      },
+      members: progressMembers,
+      projects: progressProjects,
+    },
+  };
+}
+
+function getNavGroups(isSystemAdmin: boolean) {
+  return NAV_GROUPS.map((group) => ({
+    ...group,
+    items: group.items.filter((item) => item.id !== "workspaces" || isSystemAdmin),
+  })).filter((group) => group.items.length > 0);
+}
 
 const STORAGE = {
   theme: "sks_theme",
@@ -148,6 +224,7 @@ function Sidebar({
   view,
   onGo,
   workspaceName,
+  isSystemAdmin,
   openCount,
   completionPct,
   overdueCount,
@@ -155,6 +232,7 @@ function Sidebar({
   view: AppTab;
   onGo: (v: AppTab) => void;
   workspaceName: string;
+  isSystemAdmin: boolean;
   openCount: number;
   completionPct: number;
   overdueCount: number;
@@ -211,7 +289,7 @@ function Sidebar({
           aria-hidden="true"
           className="pointer-events-none absolute left-0 top-0 z-[1] h-10 w-[5px] origin-center rounded-r-md bg-[var(--fy-700)] opacity-0"
         />
-        {NAV_GROUPS.map((g, gi) => (
+        {getNavGroups(isSystemAdmin).map((g, gi) => (
           <nav
             key={g.id}
             aria-labelledby={`sks-nav-${g.id}`}
@@ -311,10 +389,12 @@ function TabBar({
   view,
   onGo,
   openCount,
+  isSystemAdmin,
 }: {
   view: AppTab;
   onGo: (v: AppTab) => void;
   openCount: number;
+  isSystemAdmin: boolean;
 }) {
   const { t } = useLanguage();
   const [open, setOpen] = useState(false);
@@ -322,6 +402,10 @@ function TabBar({
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const sheetId = useId();
   const moreOn = !PHONE_MAIN_IDS.includes(view);
+  const phoneMore = getNavGroups(isSystemAdmin).map((group) => ({
+    ...group,
+    items: group.items.filter((item) => !PHONE_MAIN_IDS.includes(item.id)),
+  })).filter((group) => group.items.length > 0);
 
   useEffect(() => {
     if (!open) return;
@@ -404,7 +488,7 @@ function TabBar({
                 <X className="h-[18px] w-[18px]" />
               </button>
             </div>
-            {PHONE_MORE.map((g) => (
+            {phoneMore.map((g) => (
               <nav key={g.id} aria-label={t(g.label)} className="mt-1">
                 <p className="px-3 pb-1 pt-2 text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--fy-faint)]">
                   {t(g.label)}
@@ -500,11 +584,15 @@ function TabBar({
 function AlertTray({
   tasks,
   onGo,
+  onOpenTask,
+  teamTarget,
   onClose,
   bellRef,
 }: {
   tasks: TaskItem[];
   onGo: (tab: AppTab) => void;
+  onOpenTask: (task: TaskItem) => void;
+  teamTarget: AppTab;
   onClose: () => void;
   bellRef: RefObject<HTMLButtonElement | null>;
 }) {
@@ -554,12 +642,12 @@ function AlertTray({
         <button
           type="button"
           onClick={() => {
-            onGo("team");
+            onGo(teamTarget);
             onClose();
           }}
           className="fy-focus cursor-pointer rounded-md text-[13px] font-semibold text-[var(--fy-text)] hover:underline hover:underline-offset-[3px]"
         >
-          {t("View team")}
+          {t(teamTarget === "workspaces" ? "Manage groups" : "View team")}
         </button>
       </div>
       {alerts.length === 0 ? (
@@ -572,10 +660,7 @@ function AlertTray({
             <li key={task.id}>
               <button
                 type="button"
-                onClick={() => {
-                  onGo("my-tasks");
-                  onClose();
-                }}
+                onClick={() => onOpenTask(task)}
                 className="fy-focus flex w-full cursor-pointer items-start gap-3 rounded-[14px] bg-muted/60 p-2.5 text-left text-[13px] leading-[1.4] transition-colors hover:bg-[var(--fy-soft)]"
               >
                 <span
@@ -595,6 +680,11 @@ function AlertTray({
                   <b className="block truncate font-semibold text-foreground">
                     {task.title}
                   </b>
+                  {task.workspace_name && (
+                    <span className="block truncate text-xs font-semibold text-[var(--fy-700)]">
+                      {task.workspace_name} (#{task.workspace_id})
+                    </span>
+                  )}
                   <span className="block text-xs text-muted-foreground">
                     {task.is_overdue
                       ? t("Overdue · {count}d late", { count: task.days_overdue })
@@ -617,7 +707,7 @@ export function App() {
   const { t, language, setLanguage } = useLanguage();
   const [activeTab, setActiveTab] = useState<AppTab>(() => {
     const tab = new URLSearchParams(window.location.search).get("tab");
-    return tab === "calendar" || tab === "my-tasks" ? tab : "overview";
+    return isAppTab(tab) ? tab : "overview";
   });
   const [notificationDate] = useState(() => {
     const date = new URLSearchParams(window.location.search).get("date");
@@ -674,6 +764,24 @@ export function App() {
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [classSchedules, setClassSchedules] = useState<ClassSchedule[]>([]);
   const [progress, setProgress] = useState<ProgressResponse | null>(null);
+  const [adminDashboardAllData, setAdminDashboardAllData] =
+    useState<AdminDashboardData | null>(null);
+  const [adminDashboardData, setAdminDashboardData] =
+    useState<AdminDashboardData | null>(null);
+  const [adminWorkspaceOptions, setAdminWorkspaceOptions] = useState<
+    Array<{ id: number; name: string }>
+  >([]);
+  const [adminHomeWorkspaceId, setAdminHomeWorkspaceId] = useState<number | null>(null);
+  const [adminDashboardWorkspaceId, setAdminDashboardWorkspaceId] = useState(() => {
+    const context = readAdminTaskContext();
+    return context ? String(context.workspaceId) : "all";
+  });
+  const [adminDashboardLoading, setAdminDashboardLoading] = useState(false);
+  const [adminDashboardError, setAdminDashboardError] = useState<string | null>(null);
+  const [adminTaskContext, setAdminTaskContext] = useState(readAdminTaskContext);
+  const [adminTaskContextLoading, setAdminTaskContextLoading] = useState(
+    () => readAdminTaskContext() !== null
+  );
   const [loading, setLoading] = useState(true);
   const [needsSetup, setNeedsSetup] = useState(false);
   const [workspaceName, setWorkspaceName] = useState("");
@@ -749,6 +857,11 @@ export function App() {
     try {
       const meRes = await api.getMe();
       setMe(meRes.member);
+      setAdminHomeWorkspaceId(
+        meRes.member.is_system_admin === 1
+          ? meRes.system_admin_home_workspace_id ?? meRes.member.workspace_id ?? null
+          : null
+      );
       if (meRes.member.preferred_language) {
         setLanguage(meRes.member.preferred_language);
       } else {
@@ -801,6 +914,53 @@ export function App() {
   useEffect(() => {
     void loadWorkspace();
   }, [loadWorkspace]);
+
+  useEffect(() => {
+    if (!me) return;
+    if (me.is_system_admin !== 1) {
+      setAdminWorkspaceOptions([]);
+      setAdminDashboardAllData(null);
+      setAdminDashboardData(null);
+      setAdminTaskContext(null);
+      setAdminTaskContextLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setAdminDashboardLoading(true);
+    setAdminDashboardError(null);
+    void Promise.all([api.getAdminDashboard("all"), api.getAdminWorkspaces()])
+      .then(([dashboard, workspacesResult]) => {
+        if (cancelled) return;
+        setAdminWorkspaceOptions(
+          workspacesResult.workspaces
+            .filter((workspace) => !workspace.archived_at)
+            .map(({ id, name }) => ({ id, name }))
+        );
+        const context = readAdminTaskContext();
+        setAdminTaskContext(context);
+        const workspaceId = context ? context.workspaceId : "all";
+        setAdminDashboardAllData(dashboard);
+        setAdminDashboardWorkspaceId(String(workspaceId));
+        setAdminDashboardData(scopeAdminDashboard(dashboard, workspaceId));
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        const message = error instanceof Error
+          ? error.message
+          : t("Failed to load dashboard for all groups.");
+        setAdminDashboardError(message);
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setAdminDashboardLoading(false);
+          setAdminTaskContextLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [me?.id, me?.is_system_admin, t]);
 
   useEffect(() => {
     if (!me) {
@@ -944,6 +1104,18 @@ export function App() {
     }
   }, [me]);
 
+  useEffect(() => {
+    if (!me || me.is_system_admin === 1 || activeTab !== "workspaces") return;
+    setActiveTab("overview");
+    const params = new URLSearchParams(window.location.search);
+    params.set("tab", "overview");
+    window.history.replaceState(
+      {},
+      "",
+      `${window.location.pathname}?${params.toString()}${window.location.hash}`
+    );
+  }, [me, activeTab]);
+
   function navigatePublicPage(page: "landing" | "login" | "setup") {
     const path = page === "login" ? "/login" : page === "setup" ? "/setup" : "/";
     if (window.location.pathname !== path) {
@@ -955,10 +1127,70 @@ export function App() {
   function go(tab: AppTab) {
     setTrayOpen(false);
     setActiveTab(tab);
+    const params = new URLSearchParams(window.location.search);
+    params.set("tab", tab);
+    if (tab !== "my-tasks") {
+      params.delete("admin_group");
+      params.delete("task");
+      setAdminTaskContext(null);
+      setAdminTaskContextLoading(false);
+    }
+    window.history.replaceState(
+      {},
+      "",
+      `${window.location.pathname}?${params.toString()}${window.location.hash}`
+    );
     boardRef.current?.scrollTo({ top: 0 });
     if (window.matchMedia("(max-width: 1023px)").matches) {
       window.scrollTo({ top: 0 });
     }
+  }
+
+  function handleDashboardWorkspaceChange(workspaceId: string) {
+    setAdminDashboardWorkspaceId(workspaceId);
+    setAdminTaskContext(null);
+    setAdminTaskContextLoading(false);
+    setAdminDashboardError(null);
+    if (!adminDashboardAllData) return;
+    if (workspaceId === "all") {
+      setAdminDashboardData(adminDashboardAllData);
+      return;
+    }
+    const parsedId = Number(workspaceId);
+    if (!Number.isSafeInteger(parsedId) || parsedId < 1) {
+      setAdminDashboardError(t("Invalid dashboard group."));
+      return;
+    }
+    setAdminDashboardData(scopeAdminDashboard(adminDashboardAllData, parsedId));
+  }
+
+  function openAlertTask(task: TaskItem) {
+    const workspaceId = task.workspace_id;
+    if (
+      me?.is_system_admin !== 1 ||
+      !workspaceId ||
+      !adminDashboardAllData?.workspaces.some((workspace) => workspace.id === workspaceId)
+    ) {
+      go("my-tasks");
+      return;
+    }
+
+    setAdminDashboardWorkspaceId(String(workspaceId));
+    setAdminDashboardData(scopeAdminDashboard(adminDashboardAllData, workspaceId));
+    setAdminTaskContext({ workspaceId, taskId: task.id });
+    setAdminTaskContextLoading(false);
+    setTrayOpen(false);
+    setActiveTab("my-tasks");
+    const params = new URLSearchParams(window.location.search);
+    params.set("tab", "my-tasks");
+    params.set("admin_group", String(workspaceId));
+    params.set("task", String(task.id));
+    window.history.replaceState(
+      {},
+      "",
+      `${window.location.pathname}?${params.toString()}${window.location.hash}`
+    );
+    boardRef.current?.scrollTo({ top: 0 });
   }
 
   async function handleUpdateTask(
@@ -1008,6 +1240,25 @@ export function App() {
     say(t("Task deleted"));
   }
 
+  async function refreshDashboard() {
+    await loadWorkspace();
+    if (me?.is_system_admin !== 1) return;
+    try {
+      const dashboard = await api.getAdminDashboard("all");
+      setAdminDashboardAllData(dashboard);
+      setAdminDashboardData(scopeAdminDashboard(
+        dashboard,
+        adminDashboardWorkspaceId === "all" ? "all" : Number(adminDashboardWorkspaceId)
+      ));
+    } catch (error) {
+      const message = error instanceof Error
+        ? error.message
+        : t("Failed to refresh the dashboard.");
+      setAdminDashboardError(message);
+      say(message);
+    }
+  }
+
   async function handleDeleteProject(id: number, name: string) {
     if (
       !window.confirm(
@@ -1022,12 +1273,14 @@ export function App() {
   }
 
   function handleSwitchDevMember(email: string) {
+    setStoredWorkspaceContext(null);
     setStoredDevEmail(email);
     setLoading(true);
     void loadWorkspace();
   }
 
   async function handlePublicAuth(action: () => Promise<unknown>) {
+    setStoredWorkspaceContext(null);
     await action();
     setActiveTab("overview");
     navigatePublicPage("landing");
@@ -1039,6 +1292,7 @@ export function App() {
     try {
       await api.logout();
       setStoredDevEmail(null);
+      setStoredWorkspaceContext(null);
       setMe(null);
       setProgress(null);
       setClassSchedules([]);
@@ -1051,31 +1305,50 @@ export function App() {
     }
   }
 
+  function handleAdminWorkspaceChange(value: string) {
+    const workspaceId = Number(value);
+    if (!Number.isSafeInteger(workspaceId) || workspaceId < 1) return;
+    setStoredWorkspaceContext(
+      workspaceId === adminHomeWorkspaceId ? null : workspaceId
+    );
+    setLoading(true);
+    void loadWorkspace();
+  }
+
   function handleOpenVaultForProject(projectId: number) {
     setVaultProjectFilter(String(projectId));
     go("vault");
   }
 
+  const isAdminTaskContext =
+    me?.is_system_admin === 1 && activeTab === "my-tasks" && adminTaskContext !== null;
+  const taskContextData = isAdminTaskContext &&
+    adminDashboardData?.workspace_id === adminTaskContext?.workspaceId
+    ? adminDashboardData
+    : null;
+  const taskContextWorkspaceName = isAdminTaskContext
+    ? adminDashboardAllData?.workspaces.find(
+        (workspace) => workspace.id === adminTaskContext?.workspaceId
+      )?.name ?? ""
+    : "";
+  const alertTasks =
+    me?.is_system_admin === 1 && adminDashboardAllData
+      ? adminDashboardAllData.tasks
+      : tasks;
   const rootStyle = { "--fy-a": accent } as CSSProperties;
   const dark = theme === "dark";
 
   const alertCount = useMemo(
-    () => tasks.filter((t) => t.is_overdue || t.is_stale).length,
-    [tasks]
+    () => alertTasks.filter((task) => task.is_overdue || task.is_stale).length,
+    [alertTasks]
   );
 
-  if (loading && !me && !authError) {
-    return (
-      <div
-        className={`fy-root ${dark ? "fy-dark" : ""} flex min-h-screen items-center justify-center bg-background`}
-        style={rootStyle}
-      >
-        <div className="flex flex-col items-center gap-3 text-sm text-muted-foreground">
-          <RefreshCw className="size-6 animate-spin text-[var(--fy-mark)]" />
-          <span>{t("Loading SKS Project...")}</span>
-        </div>
-      </div>
-    );
+  if (
+    loading ||
+    adminTaskContextLoading ||
+    (me?.is_system_admin === 1 && activeTab === "overview" && adminDashboardLoading && !adminDashboardData)
+  ) {
+    return <AppSkeleton tab={activeTab} />;
   }
 
   if (authError || !me || !progress) {
@@ -1105,23 +1378,9 @@ export function App() {
         />
       );
     }
-    if (publicPage === "setup") {
-      return (
-        <SetupPage
-          onBack={() => navigatePublicPage("landing")}
-          onCreate={(payload) => api.setupWorkspace(payload)}
-          onContinue={() => {
-            setLoading(true);
-            navigatePublicPage("landing");
-            void loadWorkspace();
-          }}
-        />
-      );
-    }
     return (
       <LandingPage
         onSignIn={() => navigatePublicPage("login")}
-        onCreateWorkspace={() => navigatePublicPage("setup")}
       />
     );
   }
@@ -1141,6 +1400,7 @@ export function App() {
             view={activeTab}
             onGo={go}
             workspaceName={workspaceName}
+            isSystemAdmin={me.is_system_admin === 1}
             openCount={openCount}
             completionPct={completionPct}
             overdueCount={overdueCount}
@@ -1273,9 +1533,11 @@ export function App() {
                   <AnimatePresence>
                     {trayOpen ? (
                       <AlertTray
-                        tasks={tasks}
+                        tasks={alertTasks}
                         bellRef={bellRef}
                         onGo={go}
+                        onOpenTask={openAlertTask}
+                        teamTarget={me.is_system_admin === 1 ? "workspaces" : "team"}
                         onClose={() => setTrayOpen(false)}
                       />
                     ) : null}
@@ -1294,12 +1556,41 @@ export function App() {
                       {me.name}
                     </span>
                     <span className="max-w-[160px] truncate text-[12.5px] text-muted-foreground">
-                      @{me.username || me.role} · {me.role === "pm" ? "PM" : t("Member")}
+                      @{me.username || me.role} · {me.is_system_admin === 1 ? t("System admin") : me.role === "pm" ? "PM" : t("Member")}
                     </span>
                   </span>
                 </button>
               </div>
             </motion.header>
+
+            {me.is_system_admin === 1 && adminWorkspaceOptions.length > 1 && (
+              <div className="flex items-center justify-end gap-3 rounded-2xl bg-muted px-4 py-2">
+                <span className="text-xs font-medium text-muted-foreground">
+                  {t("Acting as PM in group")}
+                </span>
+                <Select
+                  value={String(me.workspace_id)}
+                  onValueChange={handleAdminWorkspaceChange}
+                >
+                  <SelectTrigger
+                    className="h-9 w-[min(58vw,260px)] border-0 bg-card text-sm shadow-none"
+                    aria-label={t("Acting as PM in group")}
+                  >
+                    <SelectValue placeholder={t("Choose group")} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {adminWorkspaceOptions.map((workspace) => (
+                      <SelectItem key={workspace.id} value={String(workspace.id)}>
+                        {workspace.name}
+                        {workspace.id === adminHomeWorkspaceId
+                          ? ` · ${t("Your admin group")}`
+                          : ""}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
 
             <motion.main
               ref={(el: HTMLElement | null) => {
@@ -1331,16 +1622,21 @@ export function App() {
                     <OverviewPage
                       me={me}
                       q={query}
-                      progress={progress}
-                      projects={projects}
-                      members={members}
-                      tasks={tasks}
-                      classSchedules={classSchedules}
+                      progress={adminDashboardData?.progress ?? progress}
+                      projects={adminDashboardData?.projects ?? projects}
+                      members={adminDashboardData?.members ?? members}
+                      tasks={adminDashboardData?.tasks ?? tasks}
+                      classSchedules={adminDashboardData?.class_schedules ?? classSchedules}
+                      dashboardWorkspaceId={adminDashboardWorkspaceId}
+                      dashboardWorkspaces={adminDashboardAllData?.workspaces ?? []}
+                      onDashboardWorkspaceChange={handleDashboardWorkspaceChange}
+                      adminDashboardLoading={adminDashboardLoading}
+                      adminDashboardError={adminDashboardError}
                       elapsed={elapsed}
                       running={tracker.since !== null}
                       onTracker={handleTracker}
                       onNavigate={go}
-                      onRefresh={loadWorkspace}
+                      onRefresh={refreshDashboard}
                     />
                   )}
 
@@ -1348,12 +1644,23 @@ export function App() {
                     <MyTasksPage
                       me={me}
                       q={query}
-                      tasks={tasks}
-                      projects={projects}
-                      members={members}
+                      tasks={taskContextData?.tasks ?? tasks}
+                      projects={taskContextData?.projects ?? projects}
+                      members={taskContextData?.members ?? members}
+                      focusTaskId={isAdminTaskContext ? adminTaskContext?.taskId : undefined}
+                      readOnly={isAdminTaskContext}
+                      workspaceLabel={isAdminTaskContext ? taskContextWorkspaceName : undefined}
                       onUpdateTask={handleUpdateTask}
                       onDeleteTask={handleDeleteTask}
-                      onRefresh={loadWorkspace}
+                      onRefresh={isAdminTaskContext && taskContextData
+                        ? async () => {
+                            const dashboard = await api.getAdminDashboard(adminTaskContext.workspaceId);
+                            setAdminDashboardData(dashboard);
+                            setAdminDashboardAllData((current) => current
+                              ? { ...current, workspaces: dashboard.workspaces }
+                              : current);
+                          }
+                        : loadWorkspace}
                       onToast={say}
                     />
                   )}
@@ -1424,13 +1731,30 @@ export function App() {
                       onLogout={() => void handleLogout()}
                     />
                   )}
+
+                  {activeTab === "workspaces" && me.is_system_admin === 1 && (
+                    <WorkspacesPage
+                      onWorkspaceOptionsChanged={(workspaces) =>
+                        setAdminWorkspaceOptions(
+                          workspaces
+                            .filter((workspace) => !workspace.archived_at)
+                            .map(({ id, name }) => ({ id, name }))
+                        )
+                      }
+                    />
+                  )}
                 </motion.div>
               </AnimatePresence>
             </motion.main>
           </div>
         </div>
 
-        <TabBar view={activeTab} onGo={go} openCount={openCount} />
+        <TabBar
+          view={activeTab}
+          onGo={go}
+          openCount={openCount}
+          isSystemAdmin={me.is_system_admin === 1}
+        />
 
         <div
           aria-live="polite"

@@ -13,6 +13,7 @@ import { createTestD1 } from "./d1-mock.ts";
 
 const TEAM_DOMAIN = "https://example-team.cloudflareaccess.com";
 const AUD = "test-access-aud-tag";
+const BOOTSTRAP_KEY = "test-bootstrap-key-that-is-at-least-32-characters";
 
 let privateKey: CryptoKey;
 let publicJwk: JWK;
@@ -37,6 +38,7 @@ function makeEnv(overrides?: Partial<Env>): Env {
     ACCESS_TEAM_DOMAIN: TEAM_DOMAIN,
     ACCESS_AUD: AUD,
     DEV_AUTH_BYPASS: "false",
+    BOOTSTRAP_KEY,
     ...overrides,
   };
 }
@@ -166,7 +168,13 @@ describe("R1: Cloudflare Access auth & team membership", () => {
 });
 
 describe("Password auth, workspace setup, and invites", () => {
+  let bootstrapCookie: string | null = null;
+  beforeEach(() => {
+    bootstrapCookie = null;
+  });
+
   const setupPayload = (email: string, workspace_name: string) => ({
+    bootstrap_key: BOOTSTRAP_KEY,
     workspace_name,
     name: "Workspace PM",
     email,
@@ -174,6 +182,39 @@ describe("Password auth, workspace setup, and invites", () => {
   });
 
   async function createWorkspace(email: string, name: string) {
+    if (bootstrapCookie) {
+      const username = `${email.split("@")[0]}_${name.toLowerCase().replace(/[^a-z0-9]+/g, "_")}`;
+      const response = await req("/api/admin/workspaces", {
+        method: "POST",
+        headers: {
+          Cookie: bootstrapCookie,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ workspace_name: name }),
+      });
+      const data = (await response.json()) as { workspace: { id: number } };
+      const invite = await req("/api/invites", {
+        method: "POST",
+        headers: {
+          Cookie: bootstrapCookie,
+          "X-Workspace-ID": String(data.workspace.id),
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ name: "Workspace PM", username, role: "pm" }),
+      });
+      const inviteData = (await invite.json()) as { invite_code: string };
+      const registered = await req("/api/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          invite_code: inviteData.invite_code,
+          password: "a-very-long-password-123",
+        }),
+      });
+      const cookie = registered.headers.get("Set-Cookie")?.split(";")[0];
+      return { response, data: { workspace_id: data.workspace.id }, cookie };
+    }
+
     const response = await req("/api/setup", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -181,8 +222,65 @@ describe("Password auth, workspace setup, and invites", () => {
     });
     const data = (await response.json()) as { workspace_id: number };
     const cookie = response.headers.get("Set-Cookie")?.split(";")[0];
+    bootstrapCookie = cookie ?? null;
     return { response, data, cookie };
   }
+
+  it("requires the private bootstrap key and permanently closes owner setup after first use", async () => {
+    const payload = setupPayload("owner@first.test", "First Team");
+    const unconfigured = await req("/api/setup", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }, { BOOTSTRAP_KEY: "" });
+    expect(unconfigured.status).toBe(503);
+
+    const wrongKey = await req("/api/setup", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...payload, bootstrap_key: "wrong-key-that-is-also-long-enough-to-pass-validation" }),
+    });
+    expect(wrongKey.status).toBe(403);
+
+    await createWorkspace("owner@first.test", "First Team");
+    const reused = await req("/api/setup", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    expect(reused.status).toBe(409);
+  });
+
+  it("promotes an existing account to system owner and replaces its password", async () => {
+    await testDb.db.prepare(
+      "INSERT INTO members (name, email, username, role, workspace_id) VALUES (?, ?, ?, 'member', 1)"
+    ).bind("Miki", "miki", "miki").run();
+
+    const response = await req("/api/setup", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        bootstrap_key: BOOTSTRAP_KEY,
+        workspace_name: "Unused for existing account",
+        name: "Miki",
+        username: "miki",
+        password: "miki-owner-password-123",
+      }),
+    });
+    expect(response.status).toBe(201);
+    const result = await req("/api/me", {
+      headers: { Cookie: response.headers.get("Set-Cookie")?.split(";")[0] ?? "" },
+    });
+    expect((await result.json() as { member: { role: string; is_system_admin: number; workspace_id: number } }).member)
+      .toMatchObject({ role: "pm", is_system_admin: 1, workspace_id: 1 });
+
+    const login = await req("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "miki", password: "miki-owner-password-123" }),
+    });
+    expect(login.status).toBe(200);
+  });
 
   it("creates the first PM, signs in with a hashed password, and rejects invalid credentials", async () => {
     const { response, cookie } = await createWorkspace("owner@first.test", "First Team");
@@ -202,6 +300,111 @@ describe("Password auth, workspace setup, and invites", () => {
       body: JSON.stringify({ email: "owner@first.test", password: "wrong-password" }),
     });
     expect(badLogin.status).toBe(401);
+  });
+
+  it("creates groups without PM credentials and gives only the system owner virtual PM access", async () => {
+    const owner = await createWorkspace("owner@first.test", "First Team");
+    const created = await req("/api/admin/workspaces", {
+      method: "POST",
+      headers: { Cookie: owner.cookie!, "Content-Type": "application/json" },
+      body: JSON.stringify({ workspace_name: "Miki-managed group" }),
+    });
+    expect(created.status).toBe(201);
+    const { workspace } = await created.json() as { workspace: { id: number } };
+    const memberCount = await testDb.db.prepare(
+      "SELECT COUNT(*) AS count FROM members WHERE workspace_id = ?"
+    ).bind(workspace.id).first<{ count: number }>();
+    expect(memberCount?.count).toBe(0);
+
+    const contextHeaders = {
+      Cookie: owner.cookie!,
+      "X-Workspace-ID": String(workspace.id),
+    };
+    const me = await req("/api/me", { headers: contextHeaders });
+    const meData = await me.json() as {
+      member: { id: number; workspace_id: number; role: string; is_system_admin: number };
+      system_admin_home_workspace_id: number;
+    };
+    expect(meData).toMatchObject({
+      member: { workspace_id: workspace.id, role: "pm", is_system_admin: 1 },
+      system_admin_home_workspace_id: owner.data.workspace_id,
+    });
+
+    const members = await req("/api/members", { headers: contextHeaders });
+    expect((await members.json() as { members: Array<{ name: string; role: string; is_system_admin: number }> }).members)
+      .toEqual([expect.objectContaining({ name: "Workspace PM", role: "pm", is_system_admin: 1 })]);
+
+    const project = await req("/api/projects", {
+      method: "POST",
+      headers: { ...contextHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Owner-managed project" }),
+    });
+    expect(project.status).toBe(201);
+    const projectData = await project.json() as { project: { id: number } };
+    expect(await testDb.db.prepare(
+      "SELECT workspace_id FROM projects WHERE name = ?"
+    ).bind("Owner-managed project").first<{ workspace_id: number }>())
+      .toEqual({ workspace_id: workspace.id });
+    const assignedToOwner = await req("/api/tasks", {
+      method: "POST",
+      headers: { ...contextHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        project_id: projectData.project.id,
+        assignee_ids: [meData.member.id],
+        title: "Owner can be assigned in this group",
+      }),
+    });
+    expect(assignedToOwner.status).toBe(201);
+
+    const groupInvite = await req("/api/invites", {
+      method: "POST",
+      headers: { ...contextHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Group teammate", username: "group_teammate" }),
+    });
+    const groupInviteCode = (await groupInvite.json() as { invite_code: string }).invite_code;
+    const groupMember = await req("/api/auth/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ invite_code: groupInviteCode, password: "group-member-password-123" }),
+    });
+    const groupMemberCookie = groupMember.headers.get("Set-Cookie")?.split(";")[0];
+    const visibleTeam = await req("/api/members", {
+      headers: { Cookie: groupMemberCookie! },
+    });
+    expect((await visibleTeam.json() as {
+      members: Array<{ name: string; role: string; is_system_admin: number }>;
+    }).members).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: "Workspace PM", role: "pm", is_system_admin: 1 }),
+      expect.objectContaining({ name: "Group teammate", role: "member", is_system_admin: 0 }),
+    ]));
+    const visibleProgress = await req("/api/progress", {
+      headers: { Cookie: groupMemberCookie! },
+    });
+    expect((await visibleProgress.json() as {
+      members: Array<{ id: number; role: string; is_system_admin: number }>;
+    }).members).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: meData.member.id, role: "pm", is_system_admin: 1 }),
+    ]));
+
+    const invite = await req("/api/invites", {
+      method: "POST",
+      headers: { Cookie: owner.cookie!, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Regular member", username: "regular_member" }),
+    });
+    const inviteCode = (await invite.json() as { invite_code: string }).invite_code;
+    const joined = await req("/api/auth/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ invite_code: inviteCode, password: "regular-member-password-123" }),
+    });
+    const memberCookie = joined.headers.get("Set-Cookie")?.split(";")[0];
+    const deniedContext = await req("/api/members", {
+      headers: {
+        Cookie: memberCookie!,
+        "X-Workspace-ID": String(workspace.id),
+      },
+    });
+    expect(deniedContext.status).toBe(403);
   });
 
   it("throttles repeated bad password attempts", async () => {
@@ -224,6 +427,7 @@ describe("Password auth, workspace setup, and invites", () => {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
+        bootstrap_key: BOOTSTRAP_KEY,
         workspace_name: "SKS Project",
         name: "Miki",
         username: "Miki",
@@ -268,6 +472,7 @@ describe("Password auth, workspace setup, and invites", () => {
       headers: { Cookie: owner.cookie!, "Content-Type": "application/json" },
       body: JSON.stringify({ name: "New Teammate", email: "teammate@first.test", role: "member" }),
     });
+
     expect(inviteRes.status).toBe(201);
     const invite = (await inviteRes.json()) as { invite_code: string };
 
@@ -307,7 +512,7 @@ describe("Password auth, workspace setup, and invites", () => {
       req("/api/tasks", { headers: { Cookie: otherOwner.cookie! } }),
       req("/api/files", { headers: { Cookie: otherOwner.cookie! } }),
     ]);
-    expect((await otherMembers.json() as { members: unknown[] }).members).toHaveLength(1);
+    expect((await otherMembers.json() as { members: unknown[] }).members).toHaveLength(2);
     expect((await otherTasks.json() as { tasks: unknown[] }).tasks).toHaveLength(0);
     expect((await otherFiles.json() as { files: unknown[] }).files).toHaveLength(0);
 
@@ -323,6 +528,487 @@ describe("Password auth, workspace setup, and invites", () => {
       body: JSON.stringify({ project_id: 1, assignee_id: 2, title: "Not allowed" }),
     });
     expect(forbiddenCrossWorkspaceTask.status).toBe(404);
+  });
+
+  it("lets only the system owner create isolated workspaces", async () => {
+    const owner = await createWorkspace("owner@first.test", "First Team");
+    const ownerMembers = await req("/api/members", { headers: { Cookie: owner.cookie! } });
+    const ownerMember = (await ownerMembers.json() as { members: Array<{ id: number }> }).members[0];
+    const invite = await req("/api/invites", {
+      method: "POST",
+      headers: { Cookie: owner.cookie!, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Another PM", username: "another_pm", role: "pm" }),
+    });
+    const inviteCode = (await invite.json() as { invite_code: string }).invite_code;
+    const registered = await req("/api/auth/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ invite_code: inviteCode, password: "another-long-password-456" }),
+    });
+    const coPmCookie = registered.headers.get("Set-Cookie")?.split(";")[0]!;
+    const demoteOwner = await req(`/api/members/${ownerMember.id}/role`, {
+      method: "PATCH",
+      headers: { Cookie: coPmCookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ role: "member" }),
+    });
+    expect(demoteOwner.status).toBe(409);
+    const removeOwner = await req(`/api/members/${ownerMember.id}`, {
+      method: "DELETE",
+      headers: { Cookie: coPmCookie },
+    });
+    expect(removeOwner.status).toBe(409);
+
+    const group = await createWorkspace("owner@second.test", "Second Team");
+
+    const ownerList = await req("/api/admin/workspaces", {
+      headers: { Cookie: owner.cookie! },
+    });
+    expect(ownerList.status).toBe(200);
+    expect((await ownerList.json() as { workspaces: Array<{ name: string }> }).workspaces)
+      .toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: "First Team" }),
+        expect.objectContaining({ name: "Second Team" }),
+      ]));
+
+    const groupAdminAttempt = await req("/api/admin/workspaces", {
+      method: "POST",
+      headers: { Cookie: group.cookie!, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        workspace_name: "Third Team",
+        name: "Third PM",
+        username: "third_pm",
+        password: "a-very-long-password-123",
+      }),
+    });
+    expect(groupAdminAttempt.status).toBe(403);
+  });
+
+  it("creates bulk member invites in batches of at most four for PMs and the system owner", async () => {
+    const owner = await createWorkspace("owner@first.test", "First Team");
+    const group = await createWorkspace("owner@second.test", "Second Team");
+    const groupHeaders = { Cookie: group.cookie!, "Content-Type": "application/json" };
+    const oversizedBatch = await req("/api/invites/bulk", {
+      method: "POST",
+      headers: groupHeaders,
+      body: JSON.stringify({
+        members: Array.from({ length: 5 }, (_, index) => ({
+          name: `Batch Member ${index + 1}`,
+          username: `batch_member_${index + 1}`,
+        })),
+      }),
+    });
+    expect(oversizedBatch.status).toBe(400);
+
+    const duplicateNames = await req("/api/invites/bulk", {
+      method: "POST",
+      headers: groupHeaders,
+      body: JSON.stringify({
+        members: [
+          { name: "First", username: "same_username" },
+          { name: "Second", username: "SAME_USERNAME" },
+        ],
+      }),
+    });
+    expect(duplicateNames.status).toBe(400);
+
+    const firstBatch = await req("/api/invites/bulk", {
+      method: "POST",
+      headers: groupHeaders,
+      body: JSON.stringify({
+        members: Array.from({ length: 4 }, (_, index) => ({
+          name: `Batch Member ${index + 1}`,
+          username: `batch_member_${index + 1}`,
+        })),
+      }),
+    });
+    expect(firstBatch.status).toBe(201);
+    const firstBatchData = await firstBatch.json() as {
+      invites: Array<{ name: string; username: string; invite_code: string; expires_at: string }>;
+    };
+    expect(firstBatchData.invites).toHaveLength(4);
+    expect(firstBatchData.invites.every((invite) =>
+      invite.expires_at === firstBatchData.invites[0].expires_at
+    )).toBe(true);
+
+    const laterBatch = await req("/api/invites/bulk", {
+      method: "POST",
+      headers: groupHeaders,
+      body: JSON.stringify({ members: [{ name: "Fifth Member", username: "batch_member_5" }] }),
+    });
+    expect(laterBatch.status).toBe(201);
+    const laterBatchData = await laterBatch.json() as {
+      invites: Array<{ invite_code: string }>;
+    };
+
+    const adminBatch = await req(`/api/admin/workspaces/${group.data.workspace_id}/invites/bulk`, {
+      method: "POST",
+      headers: { Cookie: owner.cookie!, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        members: [{ name: "Owner-added Member", username: "owner_added_member" }],
+      }),
+    });
+    expect(adminBatch.status).toBe(201);
+    const adminBatchData = await adminBatch.json() as {
+      invites: Array<{ invite_code: string }>;
+    };
+
+    const join = await req("/api/auth/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        invite_code: adminBatchData.invites[0].invite_code,
+        password: "owner-added-member-password-123",
+      }),
+    });
+    expect(join.status).toBe(201);
+    const joinedCookie = join.headers.get("Set-Cookie")?.split(";")[0]!;
+    const memberMe = await req("/api/me", { headers: { Cookie: joinedCookie } });
+    expect((await memberMe.json() as { member: { workspace_id: number; role: string } }).member)
+      .toMatchObject({ workspace_id: group.data.workspace_id, role: "member" });
+
+    const memberCannotBulkInvite = await req("/api/invites/bulk", {
+      method: "POST",
+      headers: { Cookie: joinedCookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ members: [{ name: "Not Allowed", username: "not_allowed" }] }),
+    });
+    expect(memberCannotBulkInvite.status).toBe(403);
+
+    const groupPmCannotAdminInvite = await req(
+      `/api/admin/workspaces/${group.data.workspace_id}/invites/bulk`,
+      {
+        method: "POST",
+        headers: groupHeaders,
+        body: JSON.stringify({ members: [{ name: "Not Allowed", username: "not_allowed_2" }] }),
+      }
+    );
+    expect(groupPmCannotAdminInvite.status).toBe(403);
+
+    expect(laterBatchData.invites).toHaveLength(1);
+    expect(firstBatchData.invites[0].invite_code).not.toBe(laterBatchData.invites[0].invite_code);
+  });
+
+  it("returns combined and group-scoped dashboard data only to the system owner", async () => {
+    const owner = await createWorkspace("owner@first.test", "First Team");
+    const group = await createWorkspace("owner@second.test", "Second Team");
+    const archivedGroup = await createWorkspace("owner@third.test", "Archived Team");
+
+    const projectResponse = await req("/api/projects", {
+      method: "POST",
+      headers: { Cookie: group.cookie!, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Demo project" }),
+    });
+    expect(projectResponse.status).toBe(201);
+    const project = await projectResponse.json() as { project: { id: number } };
+    const groupMembersResponse = await req("/api/members", {
+      headers: { Cookie: group.cookie! },
+    });
+    const groupMember = (await groupMembersResponse.json() as {
+      members: Array<{ id: number }>;
+    }).members[0];
+    const taskResponse = await req("/api/tasks", {
+      method: "POST",
+      headers: { Cookie: group.cookie!, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        project_id: project.project.id,
+        assignee_ids: [groupMember.id],
+        title: "Demo overdue task",
+        due_date: "2020-01-01",
+      }),
+    });
+    expect(taskResponse.status).toBe(201);
+
+    const archiveResponse = await req(`/api/admin/workspaces/${archivedGroup.data.workspace_id}`, {
+      method: "DELETE",
+      headers: { Cookie: owner.cookie! },
+    });
+    expect(archiveResponse.status).toBe(200);
+
+    const generalResponse = await req("/api/admin/dashboard?workspace_id=all", {
+      headers: { Cookie: owner.cookie! },
+    });
+    expect(generalResponse.status).toBe(200);
+    const general = await generalResponse.json() as {
+      workspaces: Array<{ id: number; name: string }>;
+      progress: { summary: { total_tasks: number; total_projects: number } };
+      tasks: Array<{ title: string; workspace_id: number; workspace_name: string }>;
+      projects: Array<{ id: number }>;
+    };
+    const activeDashboardWorkspaceIds = general.workspaces.map((workspace) => workspace.id);
+    expect(activeDashboardWorkspaceIds).toContain(owner.data.workspace_id);
+    expect(activeDashboardWorkspaceIds).toContain(group.data.workspace_id);
+    expect(activeDashboardWorkspaceIds).not.toContain(archivedGroup.data.workspace_id);
+    expect(general.progress.summary).toMatchObject({
+      total_tasks: general.tasks.length,
+      total_projects: general.projects.length,
+    });
+    expect(general.tasks).toContainEqual(expect.objectContaining({
+      title: "Demo overdue task",
+      workspace_id: group.data.workspace_id,
+      workspace_name: "Second Team",
+    }));
+
+    const groupResponse = await req(
+      `/api/admin/dashboard?workspace_id=${group.data.workspace_id}`,
+      { headers: { Cookie: owner.cookie! } }
+    );
+    expect(groupResponse.status).toBe(200);
+    const scoped = await groupResponse.json() as {
+      workspace_id: number;
+      workspaces: Array<{ id: number; name: string }>;
+      progress: { summary: { total_tasks: number } };
+      tasks: Array<{ title: string }>;
+    };
+    expect(scoped.workspace_id).toBe(group.data.workspace_id);
+    expect(scoped.workspaces).toEqual([{ id: group.data.workspace_id, name: "Second Team" }]);
+    expect(scoped.progress.summary.total_tasks).toBe(1);
+    expect(scoped.tasks.map((task) => task.title)).toEqual(["Demo overdue task"]);
+
+    const archivedGroupResponse = await req(
+      `/api/admin/dashboard?workspace_id=${archivedGroup.data.workspace_id}`,
+      { headers: { Cookie: owner.cookie! } }
+    );
+    expect(archivedGroupResponse.status).toBe(404);
+    const forbiddenResponse = await req("/api/admin/dashboard?workspace_id=all", {
+      headers: { Cookie: group.cookie! },
+    });
+    expect(forbiddenResponse.status).toBe(403);
+  });
+
+  it("lets the system owner manage group accounts and all Vaults while preserving archived data", async () => {
+    const owner = await createWorkspace("owner@first.test", "First Team");
+    const group = await createWorkspace("owner@second.test", "Second Team");
+
+    const renameGroup = await req(`/api/admin/workspaces/${group.data.workspace_id}`, {
+      method: "PATCH",
+      headers: { Cookie: owner.cookie!, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Second Team Renamed" }),
+    });
+    expect(renameGroup.status).toBe(200);
+
+    const groupFileResponse = await req("/api/files", {
+      method: "POST",
+      headers: { Cookie: group.cookie!, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: "Group-only Vault item",
+        drive_url: "https://drive.google.com/file/d/group-item/view",
+      }),
+    });
+    expect(groupFileResponse.status).toBe(201);
+    const groupFile = await groupFileResponse.json() as { file: { id: number } };
+
+    const globalFiles = await req("/api/files?workspace_id=all", {
+      headers: { Cookie: owner.cookie! },
+    });
+    expect(globalFiles.status).toBe(200);
+    expect((await globalFiles.json() as {
+      files: Array<{ title: string; workspace_name: string }>;
+    }).files).toContainEqual(expect.objectContaining({
+      title: "Group-only Vault item",
+      workspace_name: "Second Team Renamed",
+    }));
+
+    const forbiddenGlobalFiles = await req("/api/files?workspace_id=all", {
+      headers: { Cookie: group.cookie! },
+    });
+    expect(forbiddenGlobalFiles.status).toBe(403);
+
+    const ownerAddedFile = await req("/api/files", {
+      method: "POST",
+      headers: { Cookie: owner.cookie!, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        workspace_id: group.data.workspace_id,
+        title: "Owner-added group Vault item",
+        drive_url: "https://drive.google.com/file/d/owner-item/view",
+      }),
+    });
+    expect(ownerAddedFile.status).toBe(201);
+    const ownerAdded = await ownerAddedFile.json() as { file: { id: number } };
+    const crossWorkspaceEdit = await req(`/api/files/${groupFile.file.id}`, {
+      method: "PATCH",
+      headers: { Cookie: owner.cookie!, "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "Updated from owner Vault" }),
+    });
+    expect(crossWorkspaceEdit.status).toBe(200);
+    const crossWorkspaceDelete = await req(`/api/files/${ownerAdded.file.id}`, {
+      method: "DELETE",
+      headers: { Cookie: owner.cookie! },
+    });
+    expect(crossWorkspaceDelete.status).toBe(200);
+    const activeGroupVaultDelete = await req(
+      `/api/admin/workspaces/${group.data.workspace_id}/vault`,
+      { method: "DELETE", headers: { Cookie: owner.cookie! } }
+    );
+    expect(activeGroupVaultDelete.status).toBe(409);
+    const pmGroupVaultDelete = await req(
+      `/api/admin/workspaces/${group.data.workspace_id}/vault`,
+      { method: "DELETE", headers: { Cookie: group.cookie! } }
+    );
+    expect(pmGroupVaultDelete.status).toBe(403);
+
+    const crossWorkspaceCreate = await req("/api/files", {
+      method: "POST",
+      headers: { Cookie: group.cookie!, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        workspace_id: owner.data.workspace_id,
+        title: "Forbidden cross-workspace file",
+        drive_url: "https://drive.google.com/file/d/forbidden/view",
+      }),
+    });
+    expect(crossWorkspaceCreate.status).toBe(403);
+
+    const invite = await req("/api/invites", {
+      method: "POST",
+      headers: { Cookie: group.cookie!, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Temporary Member", username: "temporary_member" }),
+    });
+    const inviteCode = (await invite.json() as { invite_code: string }).invite_code;
+    const joined = await req("/api/auth/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ invite_code: inviteCode, password: "temporary-member-password-123" }),
+    });
+    const memberCookie = joined.headers.get("Set-Cookie")?.split(";")[0]!;
+    const adminMembers = await req(`/api/admin/workspaces/${group.data.workspace_id}/members`, {
+      headers: { Cookie: owner.cookie! },
+    });
+    const member = (await adminMembers.json() as {
+      members: Array<{ id: number; username: string }>;
+    }).members.find((entry) => entry.username === "temporary_member")!;
+
+    const editedMember = await req(`/api/admin/members/${member.id}`, {
+      method: "PATCH",
+      headers: { Cookie: owner.cookie!, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Renamed Member", username: "renamed_member", role: "pm" }),
+    });
+    expect(editedMember.status).toBe(200);
+    expect((await editedMember.json() as { member: { name: string; username: string; role: string } }).member)
+      .toMatchObject({ name: "Renamed Member", username: "renamed_member", role: "pm" });
+    const oldUsernameLogin = await req("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "temporary_member", password: "temporary-member-password-123" }),
+    });
+    expect(oldUsernameLogin.status).toBe(401);
+    const updatedUsernameLogin = await req("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "renamed_member", password: "temporary-member-password-123" }),
+    });
+    expect(updatedUsernameLogin.status).toBe(200);
+
+    const deletedMember = await req(`/api/admin/members/${member.id}`, {
+      method: "DELETE",
+      headers: { Cookie: owner.cookie! },
+    });
+    expect(deletedMember.status).toBe(200);
+    expect((await req("/api/me", { headers: { Cookie: memberCookie } })).status).toBe(401);
+
+    const protectedOwnerGroup = await req(`/api/admin/workspaces/${owner.data.workspace_id}`, {
+      method: "DELETE",
+      headers: { Cookie: owner.cookie! },
+    });
+    expect(protectedOwnerGroup.status).toBe(409);
+
+    const archivedGroup = await req(`/api/admin/workspaces/${group.data.workspace_id}`, {
+      method: "DELETE",
+      headers: { Cookie: owner.cookie! },
+    });
+    expect(archivedGroup.status).toBe(200);
+    expect((await req("/api/me", { headers: { Cookie: group.cookie! } })).status).toBe(401);
+
+    const archivedVault = await req(`/api/files?workspace_id=${group.data.workspace_id}`, {
+      headers: { Cookie: owner.cookie! },
+    });
+    expect((await archivedVault.json() as {
+      files: Array<{ title: string; workspace_name: string }>;
+    }).files).toContainEqual(expect.objectContaining({
+      title: "Updated from owner Vault",
+      workspace_name: "Second Team Renamed",
+    }));
+    const deleteArchivedVault = await req(
+      `/api/admin/workspaces/${group.data.workspace_id}/vault`,
+      { method: "DELETE", headers: { Cookie: owner.cookie! } }
+    );
+    expect(deleteArchivedVault.status).toBe(200);
+    expect(await deleteArchivedVault.json()).toMatchObject({
+      deleted: true,
+      id: group.data.workspace_id,
+      deleted_count: 1,
+    });
+    const emptiedVault = await req(`/api/files?workspace_id=${group.data.workspace_id}`, {
+      headers: { Cookie: owner.cookie! },
+    });
+    expect((await emptiedVault.json() as { files: unknown[] }).files).toHaveLength(0);
+    const workspacesAfterVaultDelete = await req("/api/admin/workspaces", {
+      headers: { Cookie: owner.cookie! },
+    });
+    expect((await workspacesAfterVaultDelete.json() as {
+      workspaces: Array<{
+        id: number;
+        archived_at: string | null;
+        vault_file_count: number;
+      }>;
+    }).workspaces).toContainEqual(expect.objectContaining({
+      id: group.data.workspace_id,
+      vault_file_count: 0,
+    }));
+    const memberGlobalFilesAfterArchive = await req("/api/files?workspace_id=all", {
+      headers: { Cookie: group.cookie! },
+    });
+    expect(memberGlobalFilesAfterArchive.status).toBe(401);
+  });
+
+  it("preserves task history by blocking permanent deletion of a primary assignee", async () => {
+    const owner = await createWorkspace("owner@first.test", "First Team");
+    const group = await createWorkspace("owner@second.test", "Second Team");
+    const invite = await req("/api/invites", {
+      method: "POST",
+      headers: { Cookie: group.cookie!, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Assigned Member", username: "assigned_member" }),
+    });
+    const inviteCode = (await invite.json() as { invite_code: string }).invite_code;
+    await req("/api/auth/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ invite_code: inviteCode, password: "assigned-member-password-123" }),
+    });
+    const memberResponse = await req(`/api/admin/workspaces/${group.data.workspace_id}/members`, {
+      headers: { Cookie: owner.cookie! },
+    });
+    const target = (await memberResponse.json() as {
+      members: Array<{ id: number; username: string }>;
+    }).members.find((member) => member.username === "assigned_member")!;
+
+    const projectResponse = await req("/api/projects", {
+      method: "POST",
+      headers: { Cookie: group.cookie!, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Keep member history" }),
+    });
+    const project = await projectResponse.json() as { project: { id: number } };
+    const taskResponse = await req("/api/tasks", {
+      method: "POST",
+      headers: { Cookie: group.cookie!, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        project_id: project.project.id,
+        assignee_ids: [target.id],
+        title: "Keep this assigned task",
+      }),
+    });
+    expect(taskResponse.status).toBe(201);
+
+    const deletion = await req(`/api/admin/members/${target.id}`, {
+      method: "DELETE",
+      headers: { Cookie: owner.cookie! },
+    });
+    expect(deletion.status).toBe(409);
+    expect((await deletion.json() as { error: string }).error)
+      .toContain("Reassign this member's primary tasks");
+
+    const activeMembers = await req(`/api/admin/workspaces/${group.data.workspace_id}/members`, {
+      headers: { Cookie: owner.cookie! },
+    });
+    expect((await activeMembers.json() as { members: Array<{ id: number }> }).members)
+      .toContainEqual(expect.objectContaining({ id: target.id }));
   });
 
   it("lets a PM issue a one-time reset and revokes existing sessions", async () => {
@@ -431,7 +1117,9 @@ describe("Password auth, workspace setup, and invites", () => {
 
     const otherOwner = await createWorkspace("owner@second.test", "Second Team");
     const otherMembers = await req("/api/members", { headers: { Cookie: otherOwner.cookie! } });
-    const otherOwnerId = (await otherMembers.json() as { members: Array<{ id: number }> }).members[0].id;
+    const otherOwnerId = (await otherMembers.json() as {
+      members: Array<{ id: number; is_system_admin: number }>;
+    }).members.find((member) => member.is_system_admin !== 1)!.id;
     const crossWorkspace = await req(`/api/members/${otherOwnerId}`, {
       method: "PATCH",
       headers: { Cookie: owner.cookie!, "Content-Type": "application/json" },
@@ -1112,6 +1800,16 @@ describe("R3 & R4: Tasks API & permission checks", () => {
       headers: { "Cf-Access-Jwt-Assertion": mayaToken },
     });
     expect(delRes.status).toBe(403);
+    expect(await testDb.db.prepare(
+      "SELECT id FROM tasks WHERE id = 1"
+    ).first<{ id: number }>()).toEqual({ id: 1 });
+
+    const pmToken = await signAccessToken("alex.pm@team.edu");
+    const pmDeleteRes = await req("/api/tasks/1", {
+      method: "DELETE",
+      headers: { "Cf-Access-Jwt-Assertion": pmToken },
+    });
+    expect(pmDeleteRes.status).toBe(200);
   });
 
   it("rejects unsafe non-http(s) proof URLs", async () => {

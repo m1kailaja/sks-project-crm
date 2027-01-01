@@ -83,11 +83,23 @@ export function VaultPage({
   onClearInitialFilter?: () => void;
 }) {
   const { t } = useLanguage();
-  const isPM = me.role === "pm";
+  const isSystemAdmin = me.is_system_admin === 1;
+  const canManageVault = me.role === "pm" || isSystemAdmin;
   const [query, setQuery] = useState("");
   const [projectFilter, setProjectFilter] = useState(initialProjectFilter);
   const [typeFilter, setTypeFilter] = useState("all");
   const [files, setFiles] = useState<VaultFile[]>([]);
+  const [workspaceFilter, setWorkspaceFilter] = useState(isSystemAdmin ? "all" : "");
+  const [adminWorkspaces, setAdminWorkspaces] = useState<
+    Array<{
+      id: number;
+      name: string;
+      archived_at: string | null;
+      has_system_admin: number;
+      vault_file_count: number;
+    }>
+  >([]);
+  const [adminProjects, setAdminProjects] = useState<Array<{ id: number; name: string }>>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -97,15 +109,66 @@ export function VaultPage({
     setProjectFilter(initialProjectFilter);
   }, [initialProjectFilter]);
 
+  useEffect(() => {
+    if (!isSystemAdmin) return;
+    let cancelled = false;
+    void api.getAdminWorkspaces()
+      .then((result) => {
+        if (!cancelled) {
+          setAdminWorkspaces(result.workspaces.map(({ id, name, archived_at, has_system_admin, vault_file_count }) => ({
+            id,
+            name,
+            archived_at,
+            has_system_admin,
+            vault_file_count,
+          })));
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : t("Failed to load workspaces."));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isSystemAdmin, t]);
+
+  useEffect(() => {
+    if (!isSystemAdmin || workspaceFilter === "all" || !workspaceFilter) {
+      setAdminProjects([]);
+      return;
+    }
+    let cancelled = false;
+    void api.getAdminWorkspaceProjects(Number(workspaceFilter))
+      .then((result) => {
+        if (!cancelled) setAdminProjects(result.projects);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : t("Failed to load group projects."));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isSystemAdmin, workspaceFilter, t]);
+
   async function loadFiles(
     q = effectiveQuery,
     pid = projectFilter,
-    type = typeFilter
+    type = typeFilter,
+    groupId = workspaceFilter
   ) {
     setLoading(true);
     setError(null);
     try {
-      const res = await api.getFiles({ q, project_id: pid, type });
+      const res = await api.getFiles({
+        q,
+        project_id: pid,
+        type,
+        workspace_id: isSystemAdmin ? groupId || "all" : undefined,
+      });
       setFiles(res.files);
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Failed to load vault files."));
@@ -120,7 +183,14 @@ export function VaultPage({
     }, 150);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [effectiveQuery, projectFilter, typeFilter]);
+  }, [effectiveQuery, projectFilter, typeFilter, workspaceFilter]);
+
+  const visibleProjects = isSystemAdmin ? adminProjects : projects;
+  const showProjectFilter = !isSystemAdmin || workspaceFilter !== "all";
+  const defaultWorkspaceId =
+    workspaceFilter && workspaceFilter !== "all"
+      ? Number(workspaceFilter)
+      : me.workspace_id;
 
   async function handleDelete(file: VaultFile) {
     if (!window.confirm(t('Delete "{title}" from the Vault?', { title: file.title }))) return;
@@ -133,7 +203,10 @@ export function VaultPage({
   }
 
   const hasActiveFilter =
-    Boolean(query.trim()) || projectFilter !== "all" || typeFilter !== "all";
+    Boolean(query.trim()) ||
+    projectFilter !== "all" ||
+    typeFilter !== "all" ||
+    (isSystemAdmin && workspaceFilter !== "all");
 
   return (
     <>
@@ -144,6 +217,10 @@ export function VaultPage({
       >
         <AddFileDialog
           projects={projects}
+          isSystemAdmin={isSystemAdmin}
+          adminWorkspaces={adminWorkspaces}
+          defaultWorkspaceId={defaultWorkspaceId}
+          lockWorkspace={isSystemAdmin && workspaceFilter !== "all"}
           onCreated={() => loadFiles()}
           trigger={
             <Magnetic className="fy-primary">
@@ -170,29 +247,58 @@ export function VaultPage({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <Select
-                value={projectFilter}
-                onValueChange={(v) => {
-                  setProjectFilter(v);
-                  onClearInitialFilter?.();
-                }}
-              >
-                <SelectTrigger
-                  className="h-11 w-48 rounded-full bg-muted"
-                  aria-label={t("Filter projects")}
+              {isSystemAdmin && (
+                <Select
+                  value={workspaceFilter}
+                  onValueChange={(value) => {
+                    setWorkspaceFilter(value);
+                    setProjectFilter("all");
+                    onClearInitialFilter?.();
+                  }}
                 >
-                  <SelectValue placeholder={t("All projects")} />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">{t("All projects")}</SelectItem>
-                  <SelectItem value="unassigned">{t("General / Archived")}</SelectItem>
-                  {projects.map((p) => (
-                    <SelectItem key={p.id} value={String(p.id)}>
-                      {p.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                  <SelectTrigger className="h-11 w-48 rounded-full bg-muted" aria-label={t("Filter groups")}>
+                    <SelectValue placeholder={t("All groups")} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">{t("All groups")}</SelectItem>
+                    {adminWorkspaces
+                      .filter((workspace) => !workspace.archived_at || workspace.vault_file_count > 0)
+                      .map((workspace) => (
+                      <SelectItem key={workspace.id} value={String(workspace.id)}>
+                        {workspace.name} (#{workspace.id})
+                        {workspace.has_system_admin === 1 ? ` · ${t("Miki's admin group")}` : ""}
+                        {workspace.archived_at ? ` (${t("Archived")})` : ""}
+                      </SelectItem>
+                      ))}
+                  </SelectContent>
+                </Select>
+              )}
+
+              {showProjectFilter && (
+                <Select
+                  value={projectFilter}
+                  onValueChange={(v) => {
+                    setProjectFilter(v);
+                    onClearInitialFilter?.();
+                  }}
+                >
+                  <SelectTrigger
+                    className="h-11 w-48 rounded-full bg-muted"
+                    aria-label={t("Filter projects")}
+                  >
+                    <SelectValue placeholder={t("All projects")} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">{t("All projects")}</SelectItem>
+                    <SelectItem value="unassigned">{t("General / Archived")}</SelectItem>
+                    {visibleProjects.map((p) => (
+                      <SelectItem key={p.id} value={String(p.id)}>
+                        {p.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
 
               <Select value={typeFilter} onValueChange={setTypeFilter}>
                 <SelectTrigger
@@ -218,6 +324,7 @@ export function VaultPage({
                     setQuery("");
                     setProjectFilter("all");
                     setTypeFilter("all");
+                    if (isSystemAdmin) setWorkspaceFilter("all");
                     onClearInitialFilter?.();
                   }}
                   className="fy-chip fy-focus inline-flex h-11 cursor-pointer items-center gap-1.5 rounded-full px-4 text-sm font-medium"
@@ -295,6 +402,11 @@ export function VaultPage({
                         {file.project_semester}
                       </Badge>
                     )}
+                    {isSystemAdmin && file.workspace_name && (
+                    <Badge variant="outline" className="rounded-full text-[11px]">
+                      {file.workspace_name}{file.workspace_id ? ` (#${file.workspace_id})` : ""}
+                    </Badge>
+                    )}
                   </div>
                   <h2 className="text-[16px] font-semibold leading-snug">
                     <Highlight text={file.title} q={effectiveQuery} />
@@ -308,7 +420,7 @@ export function VaultPage({
 
               </div>
 
-              {isPM && (
+              {canManageVault && (
                 <div className="flex flex-wrap items-center justify-between gap-2 border-y border-border/70 py-2">
                   <span className="text-xs font-semibold text-muted-foreground">
                     {t("Vault item actions")}
@@ -316,6 +428,9 @@ export function VaultPage({
                   <div className="flex flex-wrap items-center gap-2">
                     <AddFileDialog
                       projects={projects}
+                      isSystemAdmin={isSystemAdmin}
+                      adminWorkspaces={adminWorkspaces}
+                      defaultWorkspaceId={file.workspace_id ?? me.workspace_id}
                       initialFile={file}
                       onCreated={() => loadFiles()}
                       trigger={

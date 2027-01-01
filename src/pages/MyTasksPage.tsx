@@ -251,6 +251,9 @@ export function MyTasksPage({
   onDeleteTask,
   onRefresh,
   onToast,
+  focusTaskId,
+  readOnly = false,
+  workspaceLabel,
 }: {
   me: Member;
   q: string;
@@ -264,10 +267,15 @@ export function MyTasksPage({
   onDeleteTask: (id: number) => Promise<void>;
   onRefresh: () => Promise<void>;
   onToast: (msg: string) => void;
+  focusTaskId?: number;
+  readOnly?: boolean;
+  workspaceLabel?: string;
 }) {
   const { t } = useLanguage();
   const reduce = useReducedMotion();
   const isPM = me.role === "pm";
+  const canManage = isPM && !readOnly;
+  const canDeleteTasks = isPM && !readOnly;
   const [filter, setFilter] = useState<FilterKey>("all");
   const [menuId, setMenuId] = useState<number | null>(null);
   const [editingProofId, setEditingProofId] = useState<number | null>(null);
@@ -323,8 +331,20 @@ export function MyTasksPage({
     };
   }, [menuId]);
 
+  useEffect(() => {
+    if (focusTaskId === undefined) return;
+    const frame = window.requestAnimationFrame(() => {
+      const card = wrapRef.current?.querySelector<HTMLElement>(
+        `[data-fy-task="${focusTaskId}"]`
+      );
+      card?.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [focusTaskId, shown.length]);
+
   async function commitMove(task: TaskItem, next: TaskStatus) {
     setError(null);
+    if (readOnly) return;
     if (!canMoveToStatus(task, next, me)) {
       if (next === "done" && me.role !== "pm") {
         setError(t("Only a PM can mark a task Done. Submit it for review instead."));
@@ -355,6 +375,7 @@ export function MyTasksPage({
   }
 
   async function handleSaveProof(task: TaskItem) {
+    if (readOnly) return;
     setError(null);
     setBusyId(task.id);
     try {
@@ -370,6 +391,7 @@ export function MyTasksPage({
   }
 
   async function submitForReview(task: TaskItem) {
+    if (readOnly) return;
     setError(null);
     setBusyId(task.id);
     try {
@@ -388,6 +410,7 @@ export function MyTasksPage({
     action: "approve" | "request_changes",
     comment?: string
   ) {
+    if (readOnly) return;
     setError(null);
     if (action === "request_changes" && !comment?.trim()) {
       setError(t("A comment is required when requesting changes."));
@@ -472,6 +495,7 @@ export function MyTasksPage({
   }, [gx, gy, reduce, me]);
 
   function startDrag(e: ReactPointerEvent<HTMLElement>, task: TaskItem) {
+    if (readOnly) return;
     if (e.pointerType === "touch" || e.button !== 0) return;
     if ((e.target as HTMLElement).closest("button,a,input,[role=menu]")) return;
     if (!canEditTask(task, me)) return;
@@ -502,13 +526,15 @@ export function MyTasksPage({
       <ViewHead
         title={t("Tasks")}
         sub={
-          isPM
+          workspaceLabel
+            ? t("Tasks from {group}", { group: workspaceLabel })
+            : isPM
             ? t("Manage task stages, review submitted work, and reopen completed tasks.")
             : t("Move your tasks through the board, then request PM review to finish. Add proof links if needed.")
         }
         id="fy-h-my-tasks"
       >
-        {isPM && (
+        {isPM && !readOnly && (
           <CreateTaskDialog
             projects={projects}
             members={members}
@@ -522,6 +548,13 @@ export function MyTasksPage({
           />
         )}
       </ViewHead>
+
+      {workspaceLabel && (
+        <p role="status" className="mb-4 rounded-xl bg-[var(--fy-soft)] px-4 py-3 text-sm text-foreground">
+          {t("Alert source")}: <strong>{workspaceLabel}</strong>
+          {readOnly ? ` · ${t("Read-only view")}` : ""}
+        </p>
+      )}
 
       <motion.div
         variants={fileV}
@@ -582,7 +615,7 @@ export function MyTasksPage({
                 <div className="grid min-h-[60px] min-w-0 flex-1 grid-cols-[minmax(0,1fr)] content-start gap-3">
                   {list.map((task) => {
                     const editable = canEditTask(task, me);
-                    const draggable = editable && (task.status !== "done" || isPM);
+                    const draggable = !readOnly && editable && (task.status !== "done" || isPM);
                     const isPlaceholder = drag?.id === task.id;
                     const menuOpen = menuId === task.id;
                     const isEditingProof = editingProofId === task.id;
@@ -601,7 +634,7 @@ export function MyTasksPage({
                             : draggable
                               ? "cursor-grab bg-card shadow-[var(--fy-shadow)] active:cursor-grabbing"
                               : "bg-card shadow-[var(--fy-shadow)]"
-                        }`}
+                        } ${focusTaskId === task.id ? "ring-2 ring-[var(--fy-600)] ring-offset-2" : ""}`}
                       >
                         {isPlaceholder ? (
                           <div
@@ -619,9 +652,9 @@ export function MyTasksPage({
                             task={task}
                             members={members}
                             q={q}
-                            canEdit={editable}
+                            canEdit={editable && !readOnly}
                             menuBtn={
-                              editable || isPM ? (
+                              editable || canManage ? (
                                 <button
                                   type="button"
                                   aria-label={t("Actions for {title}", { title: task.title })}
@@ -641,7 +674,7 @@ export function MyTasksPage({
                             }
                           />
 
-                          {editable && !isPM && task.status !== "done" && task.review_status !== "pending" && (
+                          {editable && !readOnly && !isPM && task.status !== "done" && task.review_status !== "pending" && (
                             <div className="mt-3 border-t pt-3">
                               <button
                                 type="button"
@@ -654,7 +687,7 @@ export function MyTasksPage({
                               </button>
                             </div>
                           )}
-                          {isPM && task.review_status === "pending" && (
+                          {canManage && task.review_status === "pending" && (
                             <div className="mt-3 flex flex-wrap gap-2 border-t pt-3">
                               <button
                                 type="button"
@@ -683,7 +716,7 @@ export function MyTasksPage({
                             </div>
                           )}
 
-                          {isPM && task.review_status === "pending" && reviewCommentTaskId === task.id ? (
+                          {canManage && task.review_status === "pending" && reviewCommentTaskId === task.id ? (
                             <form
                               className="mt-2 space-y-2 border-t pt-3"
                               onSubmit={(event) => {
@@ -759,6 +792,21 @@ export function MyTasksPage({
                               </div>
                             </form>
                           )}
+
+                          {canDeleteTasks && task.status === "todo" && task.is_overdue && (
+                            <button
+                              type="button"
+                              onPointerDown={(event) => event.stopPropagation()}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                void onDeleteTask(task.id);
+                              }}
+                              className="fy-focus mt-3 inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--fy-rose)]/35 px-3 text-xs font-semibold text-[var(--fy-rose)] hover:bg-[var(--fy-rose-bg)]"
+                            >
+                              <Trash2 className="size-3.5" />
+                              {t("Delete overdue task")}
+                            </button>
+                          )}
                         </div>
 
                         <AnimatePresence>
@@ -776,7 +824,7 @@ export function MyTasksPage({
                               <p className="px-2.5 pb-1 pt-1.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--fy-faint)]">
                                 {t("Move to")}
                               </p>
-                              {COLUMNS.filter((target) => isPM || target.id !== "done").map((target) => {
+                              {COLUMNS.filter((target) => canManage || target.id !== "done").map((target) => {
                                 const isCurrent = target.id === task.status;
                                 const allowed = canMoveToStatus(task, target.id, me);
                                 return (
@@ -826,7 +874,7 @@ export function MyTasksPage({
                                 <span>{task.proof_url ? t("Edit proof link") : t("Add proof link")}</span>
                               </button>
 
-                              {isPM && (
+                              {canDeleteTasks && (
                                 <button
                                   type="button"
                                   role="menuitem"

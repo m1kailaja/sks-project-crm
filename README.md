@@ -57,7 +57,7 @@ npm run db:migrate:local
 npm run db:seed:local
 ```
 
-The seed command adds sample data to the default local workspace. First-run password setup creates a separate SKS Project workspace.
+The seed command adds sample data to the default local workspace.
 
 ### 3. Start the app
 
@@ -79,15 +79,7 @@ Open <http://localhost:5173>.
 
 ### 4. Set up your team
 
-The setup screen starts with:
-
-- **Miki** — PM (`miki`)
-- **Rio** — Member (`rio`)
-- **Rully** — Member (`rully`)
-- **Farrel** — Member (`farrel`)
-- **Futtuh** — Member (`futtuh`)
-
-Choose Miki's password in the app. Setup creates a private, one-time invite link for each teammate; share each link with its intended recipient. Teammates choose their own passwords when they accept. Passwords must be at least 12 characters.
+Add `BOOTSTRAP_KEY` to your ignored `.dev.vars` file as a random secret of at least 32 characters. Keep it private. On first run, use that key once to create the system owner account or promote an existing username. Public workspace setup is then closed. The owner can create separate groups from **Workspaces**; Miki is automatically the PM and system admin in each group, so no additional PM credentials are needed. Switch the active group from the app-wide group selector, then invite members into that group's separate dashboard. Passwords must be at least 12 characters.
 
 Invite links expire after 7 days. PM-issued password reset links expire after 1 hour and should also be shared privately. The app does not send email.
 
@@ -128,7 +120,7 @@ This project uses Cloudflare Workers and D1. Before deployment:
    ```bash
    npm run db:migrate:remote
    ```
-4. Configure production secrets and verify the sign-in routes are reachable. Do not enable `DEV_AUTH_BYPASS` in production.
+4. Configure production secrets and verify the sign-in routes are reachable. Set a random one-time `BOOTSTRAP_KEY` with `npx wrangler secret put BOOTSTRAP_KEY`. Do not enable `DEV_AUTH_BYPASS` in production.
 5. Build and deploy:
    ```bash
    npm run deploy
@@ -146,11 +138,11 @@ npx wrangler secret put VAPID_SUBJECT
 
 Use a real contact such as `mailto:you@example.com` for `VAPID_SUBJECT`. For local development, put all three values in the ignored `.dev.vars` file. Never commit the private key.
 
-The Worker sends attendance reminders 30 minutes after scheduled weekly classes to subscribed active workspace members, including PMs. The cron runs every minute for class reminders; deadline checks run every 15 minutes, and review decisions go to subscribed assignees. Members can enable or disable push from Settings. Deploy migration `0009` before deploying this version.
+The Worker sends attendance reminders 30 minutes after scheduled weekly classes to subscribed active workspace members, including PMs. The cron runs every minute for class reminders; deadline checks run every 15 minutes, and review decisions go to subscribed assignees. Members can enable or disable push from Settings. Apply all pending migrations, including `0011_workspace_archive.sql`, before deploying this version.
 
 Do **not** run `npm run db:seed:remote` for a real team workspace.
 
-> **Before making the app public:** workspace creation is self-service and the initial setup route is public. Add an appropriate bootstrap or access-control gate before using this deployment for sensitive team data. Password recovery links are manually shared by a PM.
+> The first system owner is created once using `BOOTSTRAP_KEY`; after that, only the system owner can create or rename workspaces, manage member accounts across groups, and view or manage Vault links across all groups. Miki's single account acts as a virtual PM in every active group; the server validates group-switch requests and keeps regular users restricted to their own workspace. The system owner and PMs can generate up to four member invite links per batch in Team or Workspaces, and can create additional batches later. Archiving a group disables its accounts but preserves its project, task, and Vault data. The system owner can permanently delete all Vault entries from an archived group in one action; this does not delete projects, tasks, accounts, or the original files in Drive or Git. Archived groups with no Vault entries are hidden from the Vault group filter. Permanent member deletion requires reassigning primary tasks first; related help conversations are deleted and Vault files remain without uploader attribution. Public signup and self-service workspace creation are disabled. Configure Cloudflare Access separately if you want an additional email/domain gate in front of the app. Password recovery links are manually shared by a PM.
 
 ---
 
@@ -173,5 +165,6 @@ tests/          API and permission tests
 - Session tokens are random, stored hashed, and sent in HttpOnly cookies.
 - Invite and reset codes are one-time, expiring links; share them privately.
 - API routes enforce workspace boundaries and role checks in the Worker.
+- System-owner workspace creation is enforced in the Worker, not only hidden in the UI.
 - Help-request access is limited to the requester and recipient.
 - The development auth bypass must remain off in production.
