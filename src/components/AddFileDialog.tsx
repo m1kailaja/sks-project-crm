@@ -42,7 +42,7 @@ export function AddFileDialog({
   defaultWorkspaceId,
   lockWorkspace = false,
 }: {
-  projects: Array<Pick<ProjectSummary, "id" | "name">>;
+  projects: Array<Pick<ProjectSummary, "id" | "name" | "semester" | "courses">>;
   onCreated: () => Promise<void> | void;
   trigger?: ReactNode;
   initialFile?: VaultFile;
@@ -70,7 +70,9 @@ export function AddFileDialog({
         ? String(defaultWorkspaceId)
         : "none"
   );
-  const [adminProjects, setAdminProjects] = useState<Array<{ id: number; name: string }>>([]);
+  const [adminProjects, setAdminProjects] = useState<
+    Array<Pick<ProjectSummary, "id" | "name" | "semester" | "courses">>
+  >([]);
   const [loadingProjects, setLoadingProjects] = useState(false);
   const [type, setType] = useState<string>(initialFile?.type ?? "Other");
   const [driveUrl, setDriveUrl] = useState(initialFile?.drive_url ?? "");
@@ -125,6 +127,8 @@ export function AddFileDialog({
   }, [open, isSystemAdmin, workspaceId]);
 
   const projectOptions = isSystemAdmin ? adminProjects : projects;
+  const selectedProject = projectOptions.find((project) => String(project.id) === projectId);
+  const projectCourses = selectedProject?.courses ?? [];
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -204,6 +208,7 @@ export function AddFileDialog({
                 onValueChange={(value) => {
                   setWorkspaceId(value);
                   setProjectId("none");
+                  setMatkul("");
                 }}
                 disabled={Boolean(initialFile) || lockWorkspace}
               >
@@ -236,20 +241,16 @@ export function AddFileDialog({
               autoFocus
             />
           </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="file-matkul">{t("Course (Matkul)")}</Label>
-            <Input
-              id="file-matkul"
-              placeholder={t("e.g., Management Information Systems")}
-              value={matkul}
-              onChange={(e) => setMatkul(e.target.value)}
-              maxLength={120}
-            />
-          </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
               <Label htmlFor="file-project">{t("Project")}</Label>
-              <Select value={projectId} onValueChange={setProjectId}>
+              <Select
+                value={projectId}
+                onValueChange={(value) => {
+                  setProjectId(value);
+                  setMatkul("");
+                }}
+              >
                 <SelectTrigger id="file-project">
                   <SelectValue placeholder={t("Choose a project (optional)")} />
                 </SelectTrigger>
@@ -257,12 +258,44 @@ export function AddFileDialog({
                   <SelectItem value="none">{t("General / Archived")}</SelectItem>
                   {projectOptions.map((p) => (
                     <SelectItem key={p.id} value={String(p.id)}>
-                      {p.name}
+                      {p.name}{p.semester ? ` · ${p.semester}` : ""}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
             </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="file-matkul">{t("Course (Matkul)")}</Label>
+              {projectCourses.length > 0 ? (
+                <Select
+                  value={matkul || "none"}
+                  onValueChange={(value) => setMatkul(value === "none" ? "" : value)}
+                >
+                  <SelectTrigger id="file-matkul">
+                    <SelectValue placeholder={t("Choose a course (optional)")} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">{t("Not linked to a course")}</SelectItem>
+                    {matkul && !projectCourses.includes(matkul) && (
+                      <SelectItem value={matkul}>{matkul}</SelectItem>
+                    )}
+                    {projectCourses.map((course) => (
+                      <SelectItem key={course} value={course}>{course}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              ) : (
+                <Input
+                  id="file-matkul"
+                  placeholder={t("e.g., Management Information Systems")}
+                  value={matkul}
+                  onChange={(e) => setMatkul(e.target.value)}
+                  maxLength={120}
+                />
+              )}
+            </div>
+          </div>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
               <Label htmlFor="file-type">{t("Type")}</Label>
               <Select value={type} onValueChange={setType}>

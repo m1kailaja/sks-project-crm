@@ -146,7 +146,7 @@ export const api = {
   getAdminWorkspaceMembers: (workspaceId: number) =>
     apiFetch<{ members: Member[] }>(`/api/admin/workspaces/${workspaceId}/members`),
   getAdminWorkspaceProjects: (workspaceId: number) =>
-    apiFetch<{ projects: Array<{ id: number; name: string }> }>(
+    apiFetch<{ projects: Array<Pick<ProjectSummary, "id" | "name" | "semester" | "courses">> }>(
       `/api/admin/workspaces/${workspaceId}/projects`
     ),
   createAdminWorkspace: (payload: { workspace_name: string }) =>
@@ -281,8 +281,9 @@ export const api = {
     name: string;
     semester?: string | null;
     deadline?: string | null;
+    courses?: string[];
   }) =>
-    apiFetch<{ project: { id: number; name: string; semester: string | null; deadline: string | null } }>(
+    apiFetch<{ project: { id: number; name: string; semester: string | null; deadline: string | null; courses: string[] } }>(
       "/api/projects",
       {
         method: "POST",
@@ -314,6 +315,7 @@ export const api = {
     assignee_ids: number[];
     title: string;
     matkul?: string | null;
+    description?: string | null;
     due_date?: string | null;
     proof_url?: string | null;
   }) =>
@@ -328,6 +330,7 @@ export const api = {
       proof_url?: string | null;
       title?: string;
       matkul?: string | null;
+      description?: string | null;
       due_date?: string | null;
       assignee_id?: number;
       assignee_ids?: number[];
@@ -401,6 +404,7 @@ export const api = {
     q?: string;
     project_id?: string;
     type?: string;
+    matkul?: string;
     workspace_id?: string;
   }) => {
     const query = new URLSearchParams();
@@ -412,6 +416,9 @@ export const api = {
     if (params?.type && params.type !== "all") {
       query.set("type", params.type);
     }
+    if (params?.matkul && params.matkul !== "all") {
+      query.set("matkul", params.matkul);
+    }
     const suffix = query.toString() ? `?${query.toString()}` : "";
     return apiFetch<{ files: VaultFile[] }>(`/api/files${suffix}`);
   },
@@ -420,6 +427,7 @@ export const api = {
     project_id?: number | null;
     title: string;
     matkul?: string | null;
+    description?: string | null;
     type?: string | null;
     drive_url?: string | null;
     repo_url?: string | null;
@@ -434,6 +442,7 @@ export const api = {
       project_id?: number | null;
       title?: string;
       matkul?: string | null;
+      description?: string | null;
       type?: string | null;
       drive_url?: string | null;
       repo_url?: string | null;

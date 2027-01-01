@@ -42,7 +42,7 @@ import { Input } from "@/components/ui/input";
 import { api } from "@/lib/api";
 import { useLanguage } from "@/lib/i18n";
 import type { Member, ProjectSummary, TaskItem, TaskStatus } from "@/lib/types";
-import { formatShortDate, isSafeHttpUrl } from "@/lib/utils";
+import { formatDeadline, isSafeHttpUrl } from "@/lib/utils";
 
 type FilterKey = "all" | "mine" | "overdue" | "week";
 
@@ -177,6 +177,12 @@ function KanbanCardBody({
         <Highlight text={task.title} q={q} />
       </p>
 
+      {task.description && (
+        <p className="mb-3 line-clamp-2 text-xs leading-relaxed text-muted-foreground">
+          {task.description}
+        </p>
+      )}
+
       {task.review_status === "rejected" && task.review_comment ? (
         <p className="mb-3 rounded-xl bg-[var(--fy-rose-bg)] px-3 py-2 text-xs leading-relaxed text-[var(--fy-rose)]">
           <span className="font-semibold">{t("PM feedback")}:</span> {task.review_comment}
@@ -200,7 +206,7 @@ function KanbanCardBody({
         >
           <Clock className="h-3.5 w-3.5" />
           {task.due_date
-            ? formatShortDate(task.due_date, language === "id" ? "id-ID" : "en-US")
+            ? formatDeadline(task.due_date, language === "id" ? "id-ID" : "en-US")
             : t("No due date")}
         </span>
 
@@ -262,7 +268,12 @@ export function MyTasksPage({
   members: Member[];
   onUpdateTask: (
     task: TaskItem,
-    payload: { status?: TaskStatus; proof_url?: string | null; matkul?: string | null }
+    payload: {
+      status?: TaskStatus;
+      proof_url?: string | null;
+      matkul?: string | null;
+      due_date?: string | null;
+    }
   ) => Promise<void>;
   onDeleteTask: (id: number) => Promise<void>;
   onRefresh: () => Promise<void>;
@@ -280,6 +291,9 @@ export function MyTasksPage({
   const [menuId, setMenuId] = useState<number | null>(null);
   const [editingProofId, setEditingProofId] = useState<number | null>(null);
   const [proofDraft, setProofDraft] = useState("");
+  const [editingDeadlineId, setEditingDeadlineId] = useState<number | null>(null);
+  const [deadlineDateDraft, setDeadlineDateDraft] = useState("");
+  const [deadlineTimeDraft, setDeadlineTimeDraft] = useState("23:59");
   const [reviewCommentTaskId, setReviewCommentTaskId] = useState<number | null>(null);
   const [reviewComment, setReviewComment] = useState("");
   const [busyId, setBusyId] = useState<number | null>(null);
@@ -385,6 +399,23 @@ export function MyTasksPage({
       onToast(t("Proof link updated"));
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Could not save proof link."));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleSaveDeadline(task: TaskItem) {
+    if (readOnly || !canManage) return;
+    setError(null);
+    setBusyId(task.id);
+    try {
+      await onUpdateTask(task, {
+        due_date: deadlineDateDraft ? `${deadlineDateDraft}T${deadlineTimeDraft}` : null,
+      });
+      setEditingDeadlineId(null);
+      onToast(t("Deadline updated"));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("Could not save deadline."));
     } finally {
       setBusyId(null);
     }
@@ -619,6 +650,7 @@ export function MyTasksPage({
                     const isPlaceholder = drag?.id === task.id;
                     const menuOpen = menuId === task.id;
                     const isEditingProof = editingProofId === task.id;
+                    const isEditingDeadline = editingDeadlineId === task.id;
 
                     return (
                       <motion.article
@@ -793,6 +825,55 @@ export function MyTasksPage({
                             </form>
                           )}
 
+                          {isEditingDeadline && (
+                            <form
+                              className="mt-3 space-y-2 border-t pt-3"
+                              onSubmit={(event) => {
+                                event.preventDefault();
+                                void handleSaveDeadline(task);
+                              }}
+                            >
+                              <div className="grid grid-cols-2 gap-2">
+                                <label className="space-y-1 text-xs text-muted-foreground">
+                                  {t("Due date")} ({t("WIB")})
+                                  <Input
+                                    type="date"
+                                    value={deadlineDateDraft}
+                                    onChange={(event) => setDeadlineDateDraft(event.target.value)}
+                                    className="h-9 rounded-xl text-xs"
+                                  />
+                                </label>
+                                <label className="space-y-1 text-xs text-muted-foreground">
+                                  {t("Due time")} ({t("WIB")})
+                                  <Input
+                                    type="time"
+                                    value={deadlineTimeDraft}
+                                    onChange={(event) => setDeadlineTimeDraft(event.target.value)}
+                                    disabled={!deadlineDateDraft}
+                                    required={Boolean(deadlineDateDraft)}
+                                    className="h-9 rounded-xl text-xs"
+                                  />
+                                </label>
+                              </div>
+                              <div className="flex gap-2">
+                                <button
+                                  type="submit"
+                                  disabled={busyId === task.id}
+                                  className="fy-primary h-8 cursor-pointer rounded-full px-3 text-xs font-medium"
+                                >
+                                  {t("Save deadline")}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingDeadlineId(null)}
+                                  className="fy-ghost h-8 cursor-pointer rounded-full px-3 text-xs font-medium"
+                                >
+                                  {t("Cancel")}
+                                </button>
+                              </div>
+                            </form>
+                          )}
+
                           {canDeleteTasks && task.status === "todo" && task.is_overdue && (
                             <button
                               type="button"
@@ -859,6 +940,23 @@ export function MyTasksPage({
                               })}
 
                               <div className="my-1 border-t" />
+
+                              {canManage && (
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setMenuId(null);
+                                    setEditingDeadlineId(task.id);
+                                    setDeadlineDateDraft(task.due_date?.slice(0, 10) ?? "");
+                                    setDeadlineTimeDraft(task.due_date?.slice(11, 16) || "23:59");
+                                  }}
+                                  className="flex w-full cursor-pointer items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-left text-sm hover:bg-[var(--fy-soft)]"
+                                >
+                                  <Clock className="h-4 w-4 text-muted-foreground" />
+                                  <span>{t("Edit deadline")}</span>
+                                </button>
+                              )}
 
                               <button
                                 type="button"

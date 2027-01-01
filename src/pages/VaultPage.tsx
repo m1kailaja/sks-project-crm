@@ -32,7 +32,6 @@ import { useLanguage } from "@/lib/i18n";
 import type { Member, ProjectSummary, VaultFile } from "@/lib/types";
 import { isSafeHttpUrl } from "@/lib/utils";
 
-const TYPE_OPTIONS = ["Report", "Slides", "Design", "Repo", "Folder", "Other"];
 const TYPE_LABELS: Record<string, string> = {
   Report: "Report",
   Slides: "Slides",
@@ -87,7 +86,7 @@ export function VaultPage({
   const canManageVault = me.role === "pm" || isSystemAdmin;
   const [query, setQuery] = useState("");
   const [projectFilter, setProjectFilter] = useState(initialProjectFilter);
-  const [typeFilter, setTypeFilter] = useState("all");
+  const [matkulFilter, setMatkulFilter] = useState("all");
   const [files, setFiles] = useState<VaultFile[]>([]);
   const [workspaceFilter, setWorkspaceFilter] = useState(isSystemAdmin ? "all" : "");
   const [adminWorkspaces, setAdminWorkspaces] = useState<
@@ -99,7 +98,9 @@ export function VaultPage({
       vault_file_count: number;
     }>
   >([]);
-  const [adminProjects, setAdminProjects] = useState<Array<{ id: number; name: string }>>([]);
+  const [adminProjects, setAdminProjects] = useState<
+    Array<Pick<ProjectSummary, "id" | "name" | "semester" | "courses">>
+  >([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -107,6 +108,7 @@ export function VaultPage({
 
   useEffect(() => {
     setProjectFilter(initialProjectFilter);
+    setMatkulFilter("all");
   }, [initialProjectFilter]);
 
   useEffect(() => {
@@ -157,7 +159,7 @@ export function VaultPage({
   async function loadFiles(
     q = effectiveQuery,
     pid = projectFilter,
-    type = typeFilter,
+    matkul = matkulFilter,
     groupId = workspaceFilter
   ) {
     setLoading(true);
@@ -166,7 +168,7 @@ export function VaultPage({
       const res = await api.getFiles({
         q,
         project_id: pid,
-        type,
+        matkul,
         workspace_id: isSystemAdmin ? groupId || "all" : undefined,
       });
       setFiles(res.files);
@@ -179,14 +181,23 @@ export function VaultPage({
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      void loadFiles(effectiveQuery, projectFilter, typeFilter);
+      void loadFiles(effectiveQuery, projectFilter, matkulFilter);
     }, 150);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [effectiveQuery, projectFilter, typeFilter, workspaceFilter]);
+  }, [effectiveQuery, projectFilter, matkulFilter, workspaceFilter]);
 
   const visibleProjects = isSystemAdmin ? adminProjects : projects;
   const showProjectFilter = !isSystemAdmin || workspaceFilter !== "all";
+  const selectedProject = visibleProjects.find((project) => String(project.id) === projectFilter);
+  const showCourseFilter =
+    projectFilter !== "all" &&
+    projectFilter !== "unassigned" &&
+    selectedProject !== undefined;
+  const matkulOptions = [...new Set([
+    ...(selectedProject?.courses ?? []),
+    ...files.flatMap((file) => matkulNames(file.matkul)),
+  ])].sort((a, b) => a.localeCompare(b));
   const defaultWorkspaceId =
     workspaceFilter && workspaceFilter !== "all"
       ? Number(workspaceFilter)
@@ -205,7 +216,7 @@ export function VaultPage({
   const hasActiveFilter =
     Boolean(query.trim()) ||
     projectFilter !== "all" ||
-    typeFilter !== "all" ||
+    matkulFilter !== "all" ||
     (isSystemAdmin && workspaceFilter !== "all");
 
   return (
@@ -253,6 +264,7 @@ export function VaultPage({
                   onValueChange={(value) => {
                     setWorkspaceFilter(value);
                     setProjectFilter("all");
+                    setMatkulFilter("all");
                     onClearInitialFilter?.();
                   }}
                 >
@@ -279,6 +291,7 @@ export function VaultPage({
                   value={projectFilter}
                   onValueChange={(v) => {
                     setProjectFilter(v);
+                    setMatkulFilter("all");
                     onClearInitialFilter?.();
                   }}
                 >
@@ -293,29 +306,31 @@ export function VaultPage({
                     <SelectItem value="unassigned">{t("General / Archived")}</SelectItem>
                     {visibleProjects.map((p) => (
                       <SelectItem key={p.id} value={String(p.id)}>
-                        {p.name}
+                        {p.name}{p.semester ? ` · ${p.semester}` : ""}
                       </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
               )}
 
-              <Select value={typeFilter} onValueChange={setTypeFilter}>
-                <SelectTrigger
-                  className="h-11 w-36 rounded-full bg-muted"
-                  aria-label={t("Filter type")}
-                >
-                  <SelectValue placeholder={t("All types")} />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">{t("All types")}</SelectItem>
-                  {TYPE_OPTIONS.map((type) => (
-                    <SelectItem key={type} value={type}>
-                      {t(TYPE_LABELS[type] ?? type)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              {showCourseFilter && (
+                <Select value={matkulFilter} onValueChange={setMatkulFilter}>
+                  <SelectTrigger
+                    className="h-11 w-48 rounded-full bg-muted"
+                    aria-label={t("Filter courses")}
+                  >
+                    <SelectValue placeholder={t("All courses")} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">{t("All courses")}</SelectItem>
+                    {matkulOptions.map((matkul) => (
+                      <SelectItem key={matkul} value={matkul}>
+                        {matkul}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
 
               {hasActiveFilter && (
                 <button
@@ -323,7 +338,7 @@ export function VaultPage({
                   onClick={() => {
                     setQuery("");
                     setProjectFilter("all");
-                    setTypeFilter("all");
+                    setMatkulFilter("all");
                     if (isSystemAdmin) setWorkspaceFilter("all");
                     onClearInitialFilter?.();
                   }}

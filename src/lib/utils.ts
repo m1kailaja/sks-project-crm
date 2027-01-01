@@ -21,6 +21,16 @@ export function formatShortDate(
   }).format(new Date(parsed));
 }
 
+export function formatDeadline(
+  value: string | null | undefined,
+  locale = "en-US"
+): string {
+  if (!value) return "No due date";
+  const date = formatShortDate(value, locale);
+  const time = /^(\d{4}-\d{2}-\d{2})T((?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value)?.[2];
+  return time ? `${date} · ${time} WIB` : date;
+}
+
 export function getInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return "?";

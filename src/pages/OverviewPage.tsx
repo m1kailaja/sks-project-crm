@@ -49,7 +49,7 @@ import type {
   TaskItem,
 } from "@/lib/types";
 import { useLanguage } from "@/lib/i18n";
-import { formatShortDate } from "@/lib/utils";
+import { formatDeadline, formatShortDate } from "@/lib/utils";
 import { expandClassSchedules, jakartaDateTime } from "@/lib/class-schedules";
 
 export type AppTab =
@@ -492,8 +492,8 @@ export function OverviewPage({
         id: `task-${task.id}`,
         title: task.title,
         subtitle: task.workspace_name
-          ? `${task.project_name} · ${task.workspace_name}`
-          : task.project_name,
+          ? `${task.project_name} · ${task.workspace_name} · ${formatDeadline(task.due_date, language === "id" ? "id-ID" : "en-US")}`
+          : `${task.project_name} · ${formatDeadline(task.due_date, language === "id" ? "id-ID" : "en-US")}`,
         target: "my-tasks" as const,
       })),
     ...projects
@@ -728,7 +728,7 @@ export function OverviewPage({
                   : ""}
                 {" · "}{t("Due")}{" "}
                 {urgentTask.due_date
-                  ? formatShortDate(urgentTask.due_date, language === "id" ? "id-ID" : "en-US")
+                  ? formatDeadline(urgentTask.due_date, language === "id" ? "id-ID" : "en-US")
                   : t("No due date")}
               </p>
             </>

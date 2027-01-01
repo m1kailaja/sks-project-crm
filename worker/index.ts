@@ -42,6 +42,22 @@ import {
 import { z } from "zod";
 import { buildPushPayload, type PushSubscription, type VapidKeys } from "@block65/webcrypto-web-push";
 
+async function isValidProjectMatkul(
+  db: Env["DB"],
+  projectId: number | null,
+  matkul: string | null
+): Promise<boolean> {
+  if (projectId === null || !matkul) return true;
+  const courses = await db.prepare(
+    "SELECT name FROM project_courses WHERE project_id = ?"
+  ).bind(projectId).all<{ name: string }>();
+  if (courses.results.length === 0) return true;
+  const selectedCourses = matkul.split(" + ").map((course) => course.trim()).filter(Boolean);
+  return selectedCourses.length > 0 && selectedCourses.every((selected) =>
+    courses.results.some((course) => course.name.toLowerCase() === selected.toLowerCase())
+  );
+}
+
 export const app = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 
 app.use("*", async (c, next) => {
@@ -504,7 +520,7 @@ export async function sendDeadlineReminders(env: Env, now = new Date()): Promise
      INNER JOIN task_assignees ta ON ta.task_id = t.id
      INNER JOIN members m ON m.id = ta.member_id
      INNER JOIN push_subscriptions ps ON ps.member_id = m.id
-     WHERE t.due_date = ? AND t.status != 'done'
+     WHERE substr(t.due_date, 1, 10) = ? AND t.status != 'done'
        AND COALESCE(t.review_status, '') != 'pending' AND m.is_active = 1`
   ).bind(dueDate).all<{
     task_id: number;
@@ -1008,10 +1024,23 @@ api.get("/admin/workspaces/:id/members", requireSystemAdmin, async (c) => {
 api.get("/admin/workspaces/:id/projects", requireSystemAdmin, async (c) => {
   const workspaceId = parsePositiveIntId(c.req.param("id"));
   if (!workspaceId) return c.json({ error: "Invalid workspace id." }, 400);
-  const projects = await c.env.DB.prepare(
-    "SELECT id, name FROM projects WHERE workspace_id = ? ORDER BY name ASC, id ASC"
-  ).bind(workspaceId).all<{ id: number; name: string }>();
-  return c.json({ projects: projects.results });
+  const projectsRes = await c.env.DB.prepare(
+    "SELECT id, name, semester FROM projects WHERE workspace_id = ? ORDER BY name ASC, id ASC"
+  ).bind(workspaceId).all<Project>();
+  const courseRows = await c.env.DB.prepare(
+    "SELECT pc.project_id, pc.name FROM project_courses pc INNER JOIN projects p ON p.id = pc.project_id WHERE p.workspace_id = ? ORDER BY pc.sort_order ASC, pc.name ASC"
+  ).bind(workspaceId).all<{ project_id: number; name: string }>();
+  const coursesByProject = new Map<number, string[]>();
+  for (const row of courseRows.results) {
+    const courses = coursesByProject.get(row.project_id) ?? [];
+    courses.push(row.name);
+    coursesByProject.set(row.project_id, courses);
+  }
+  const projects = projectsRes.results.map((project) => ({
+    ...project,
+    courses: coursesByProject.get(project.id) ?? [],
+  }));
+  return c.json({ projects });
 });
 
 api.post("/admin/workspaces/:id/invites/bulk", requireSystemAdmin, async (c) => {
@@ -1839,6 +1868,15 @@ api.get("/projects", async (c) => {
   const projectsRes = await c.env.DB.prepare(
     "SELECT id, name, semester, deadline FROM projects WHERE workspace_id = ? ORDER BY COALESCE(deadline, '9999-12-31') ASC, id DESC"
   ).bind(member.workspace_id).all<Project>();
+  const courseRows = await c.env.DB.prepare(
+    "SELECT pc.project_id, pc.name FROM project_courses pc INNER JOIN projects p ON p.id = pc.project_id WHERE p.workspace_id = ? ORDER BY pc.sort_order ASC, pc.name ASC"
+  ).bind(member.workspace_id).all<{ project_id: number; name: string }>();
+  const coursesByProject = new Map<number, string[]>();
+  for (const row of courseRows.results) {
+    const courses = coursesByProject.get(row.project_id) ?? [];
+    courses.push(row.name);
+    coursesByProject.set(row.project_id, courses);
+  }
 
   const tasksRes = await c.env.DB.prepare(
     "SELECT t.id, t.project_id, t.assignee_id, t.title, t.matkul, t.status, t.proof_url, t.review_status, t.review_requested_at, t.reviewed_by, t.reviewed_at, t.review_comment, t.due_date, t.updated_at FROM tasks t INNER JOIN projects p ON p.id = t.project_id WHERE p.workspace_id = ?"
@@ -1874,6 +1912,7 @@ api.get("/projects", async (c) => {
 
     return {
       ...project,
+      courses: coursesByProject.get(project.id) ?? [],
       total,
       done,
       doing,
@@ -1904,20 +1943,37 @@ api.post("/projects", requirePM, async (c) => {
     );
   }
 
-  const { name, semester = null, deadline = null } = parsed.data;
+  const { name, semester = null, deadline = null, courses } = parsed.data;
   const result = await c.env.DB.prepare(
     "INSERT INTO projects (name, semester, deadline, workspace_id) VALUES (?, ?, ?, ?)"
   )
     .bind(name, semester ?? null, deadline ?? null, member.workspace_id)
     .run();
+  const projectId = Number(result.meta.last_row_id);
+  try {
+    if (courses.length > 0) {
+      await c.env.DB.batch(
+        courses.map((course, index) =>
+          c.env.DB.prepare(
+            "INSERT INTO project_courses (project_id, name, sort_order) VALUES (?, ?, ?)"
+          ).bind(projectId, course, index)
+        )
+      );
+    }
+  } catch (error) {
+    await c.env.DB.prepare(
+      "DELETE FROM projects WHERE id = ? AND workspace_id = ?"
+    ).bind(projectId, member.workspace_id).run();
+    throw error;
+  }
 
   const created = await c.env.DB.prepare(
     "SELECT id, name, semester, deadline FROM projects WHERE id = ?"
   )
-    .bind(result.meta.last_row_id)
+    .bind(projectId)
     .first<Project>();
 
-  return c.json({ project: created }, 201);
+  return c.json({ project: created ? { ...created, courses } : null }, 201);
 });
 
 // DELETE /api/projects/:id (PM only)
@@ -1940,6 +1996,7 @@ api.delete("/projects/:id", requirePM, async (c) => {
     c.env.DB.prepare("UPDATE files SET project_id = NULL WHERE project_id = ? AND workspace_id = ?").bind(
       id, member.workspace_id
     ),
+    c.env.DB.prepare("DELETE FROM project_courses WHERE project_id = ?").bind(id),
     c.env.DB.prepare("DELETE FROM tasks WHERE project_id = ? AND EXISTS (SELECT 1 FROM projects WHERE id = ? AND workspace_id = ?)").bind(
       id, id, member.workspace_id
     ),
@@ -2002,6 +2059,7 @@ api.get("/tasks", async (c) => {
       t.assignee_id,
       t.title,
       t.matkul,
+      t.description,
       t.status,
       t.proof_url,
       t.review_status,
@@ -2060,6 +2118,7 @@ api.post("/tasks", requirePM, async (c) => {
     assignee_ids,
     title,
     matkul = null,
+    description = null,
     due_date = null,
     proof_url = null,
   } = parsed.data;
@@ -2071,6 +2130,9 @@ api.post("/tasks", requirePM, async (c) => {
     .first<{ id: number }>();
   if (!project) {
     return c.json({ error: "Project not found" }, 404);
+  }
+  if (!(await isValidProjectMatkul(c.env.DB, project_id, matkul))) {
+    return c.json({ error: "Choose a course from this project." }, 400);
   }
 
   const assigneePlaceholders = assignee_ids.map(() => "?").join(", ");
@@ -2087,9 +2149,9 @@ api.post("/tasks", requirePM, async (c) => {
 
   const nowIso = new Date().toISOString();
   const result = await c.env.DB.prepare(
-    "INSERT INTO tasks (project_id, assignee_id, title, matkul, status, proof_url, due_date, updated_at) VALUES (?, ?, ?, ?, 'todo', ?, ?, ?)"
+    "INSERT INTO tasks (project_id, assignee_id, title, matkul, description, status, proof_url, due_date, updated_at) VALUES (?, ?, ?, ?, ?, 'todo', ?, ?, ?)"
   )
-    .bind(project_id, assignee_ids[0], title, matkul ?? null, proof_url ?? null, due_date ?? null, nowIso)
+    .bind(project_id, assignee_ids[0], title, matkul ?? null, description ?? null, proof_url ?? null, due_date ?? null, nowIso)
     .run();
   const taskId = Number(result.meta.last_row_id);
   try {
@@ -2106,7 +2168,7 @@ api.post("/tasks", requirePM, async (c) => {
 
   const created = await c.env.DB.prepare(
     `SELECT
-      t.id, t.project_id, t.assignee_id, t.title, t.matkul, t.status, t.proof_url,
+      t.id, t.project_id, t.assignee_id, t.title, t.matkul, t.description, t.status, t.proof_url,
       t.review_status, t.review_requested_at, t.reviewed_by, t.reviewed_at, t.review_comment, t.due_date, t.updated_at,
       p.name AS project_name, p.semester AS project_semester,
       m.name AS assignee_name, m.email AS assignee_email
@@ -2131,7 +2193,7 @@ api.patch("/tasks/:id", async (c) => {
 
   const member = c.get("member");
   const existing = await c.env.DB.prepare(
-    `SELECT t.id, t.project_id, t.assignee_id, t.title, t.matkul, t.status, t.proof_url,
+    `SELECT t.id, t.project_id, t.assignee_id, t.title, t.matkul, t.description, t.status, t.proof_url,
             t.review_status, t.review_requested_at, t.reviewed_by, t.reviewed_at, t.review_comment,
             t.due_date, t.updated_at
      FROM tasks t INNER JOIN projects p ON p.id = t.project_id
@@ -2179,6 +2241,7 @@ api.patch("/tasks/:id", async (c) => {
     !isPM &&
     (updates.title !== undefined ||
       updates.matkul !== undefined ||
+      updates.description !== undefined ||
       updates.due_date !== undefined ||
       updates.assignee_id !== undefined ||
       updates.assignee_ids !== undefined)
@@ -2215,6 +2278,14 @@ api.patch("/tasks/:id", async (c) => {
     updates.proof_url !== undefined ? updates.proof_url : existing.proof_url;
   const nextTitle = updates.title ?? existing.title;
   const nextMatkul = updates.matkul !== undefined ? updates.matkul : existing.matkul;
+  const nextDescription =
+    updates.description !== undefined ? updates.description : existing.description ?? null;
+  if (
+    updates.matkul !== undefined &&
+    !(await isValidProjectMatkul(c.env.DB, existing.project_id, nextMatkul))
+  ) {
+    return c.json({ error: "Choose a course from this project." }, 400);
+  }
   const nextDueDate =
     updates.due_date !== undefined ? updates.due_date : existing.due_date;
   const nextAssigneeIds = updates.assignee_ids
@@ -2257,7 +2328,7 @@ api.patch("/tasks/:id", async (c) => {
   const updatesBatch = [
     c.env.DB.prepare(
     `UPDATE tasks
-     SET status = ?, proof_url = ?, title = ?, matkul = ?, due_date = ?, assignee_id = ?,
+     SET status = ?, proof_url = ?, title = ?, matkul = ?, description = ?, due_date = ?, assignee_id = ?,
          review_status = ?, review_requested_at = ?, reviewed_by = ?, reviewed_at = ?, updated_at = ?
      WHERE id = ?`
     ).bind(
@@ -2265,6 +2336,7 @@ api.patch("/tasks/:id", async (c) => {
       nextProof ?? null,
       nextTitle,
       nextMatkul ?? null,
+      nextDescription,
       nextDueDate ?? null,
       nextAssigneeId,
       nextReviewStatus,
@@ -2304,7 +2376,7 @@ api.patch("/tasks/:id", async (c) => {
 
   const updated = await c.env.DB.prepare(
     `SELECT
-      t.id, t.project_id, t.assignee_id, t.title, t.matkul, t.status, t.proof_url,
+      t.id, t.project_id, t.assignee_id, t.title, t.matkul, t.description, t.status, t.proof_url,
       t.review_status, t.review_requested_at, t.reviewed_by, t.reviewed_at, t.review_comment, t.due_date, t.updated_at,
       p.name AS project_name, p.semester AS project_semester,
       m.name AS assignee_name, m.email AS assignee_email
@@ -2626,7 +2698,7 @@ api.get("/admin/dashboard", requireSystemAdmin, async (c) => {
             file_count: number;
           }>(),
           c.env.DB.prepare(
-            `SELECT t.id, t.project_id, t.assignee_id, t.title, t.matkul, t.status,
+            `SELECT t.id, t.project_id, t.assignee_id, t.title, t.matkul, t.description, t.status,
                     t.proof_url, t.review_status, t.review_requested_at, t.reviewed_by,
                     t.reviewed_at, t.review_comment, t.due_date, t.updated_at,
                     p.name AS project_name, p.semester AS project_semester,
@@ -2853,6 +2925,7 @@ api.get("/files", async (c) => {
   const q = c.req.query("q")?.trim() ?? "";
   const projectIdParam = c.req.query("project_id");
   const typeParam = c.req.query("type")?.trim() ?? "";
+  const matkulParam = c.req.query("matkul")?.trim() ?? "";
   const workspaceIdParam = c.req.query("workspace_id");
   let workspaceId = member.workspace_id;
   let showAllWorkspaces = false;
@@ -2887,6 +2960,13 @@ api.get("/files", async (c) => {
   if (typeParam) {
     conditions.push("LOWER(COALESCE(f.type, '')) = LOWER(?)");
     params.push(typeParam);
+  }
+
+  if (matkulParam) {
+    conditions.push(
+      "instr(LOWER(' + ' || COALESCE(f.matkul, '') || ' + '), LOWER(?)) > 0"
+    );
+    params.push(` + ${matkulParam} + `);
   }
 
   const whereClause =
@@ -2970,6 +3050,9 @@ api.post("/files", async (c) => {
     if (!project) {
       return c.json({ error: "Project not found" }, 404);
     }
+  }
+  if (!(await isValidProjectMatkul(c.env.DB, project_id, matkul))) {
+    return c.json({ error: "Choose a course from this project." }, 400);
   }
 
   const result = await c.env.DB.prepare(
@@ -3063,6 +3146,9 @@ api.patch("/files/:id", requirePMOrSystemAdmin, async (c) => {
     if (!project) {
       return c.json({ error: "Project not found" }, 404);
     }
+  }
+  if (!(await isValidProjectMatkul(c.env.DB, projectId, matkul))) {
+    return c.json({ error: "Choose a course from this project." }, 400);
   }
 
   await c.env.DB.prepare(

@@ -28,6 +28,7 @@ export interface ProjectSummary {
   workspace_name?: string;
   semester: string | null;
   deadline: string | null;
+  courses?: string[];
   total: number;
   done: number;
   doing: number;
@@ -62,6 +63,7 @@ export interface TaskItem {
   assignee_names: string[];
   title: string;
   matkul: string | null;
+  description?: string | null;
   status: TaskStatus;
   proof_url: string | null;
   review_status: TaskReviewStatus | null;

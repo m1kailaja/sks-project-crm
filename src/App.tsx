@@ -1195,7 +1195,12 @@ export function App() {
 
   async function handleUpdateTask(
     task: TaskItem,
-    payload: { status?: TaskStatus; proof_url?: string | null; matkul?: string | null }
+    payload: {
+      status?: TaskStatus;
+      proof_url?: string | null;
+      matkul?: string | null;
+      due_date?: string | null;
+    }
   ) {
     const prevMyTotal = tasks.filter((t) => me && t.assignee_ids.includes(me.id)).length;
     const prevMyDone = tasks.filter(

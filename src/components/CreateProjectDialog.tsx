@@ -30,6 +30,7 @@ export function CreateProjectDialog({
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const [semester, setSemester] = useState("");
+  const [coursesInput, setCoursesInput] = useState("");
   const [deadline, setDeadline] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -43,13 +44,22 @@ export function CreateProjectDialog({
     }
     setSubmitting(true);
     try {
+      const coursesByName = new Map<string, string>();
+      for (const course of coursesInput.split(/\r?\n/).map((value) => value.trim()).filter(Boolean)) {
+        if (!coursesByName.has(course.toLowerCase())) {
+          coursesByName.set(course.toLowerCase(), course);
+        }
+      }
+      const courses = [...coursesByName.values()];
       await api.createProject({
         name: name.trim(),
         semester: semester.trim() || null,
         deadline: deadline || null,
+        courses,
       });
       setName("");
       setSemester("");
+      setCoursesInput("");
       setDeadline("");
       setOpen(false);
       await onCreated();
@@ -108,6 +118,18 @@ export function CreateProjectDialog({
                 onChange={(e) => setDeadline(e.target.value)}
               />
             </div>
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="project-courses">{t("Courses (one per line)")}</Label>
+            <textarea
+              id="project-courses"
+              rows={4}
+              maxLength={10000}
+              placeholder={t("e.g., Web Programming 2")}
+              value={coursesInput}
+              onChange={(e) => setCoursesInput(e.target.value)}
+              className="w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            />
           </div>
           {error && (
             <p className="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700" role="alert">

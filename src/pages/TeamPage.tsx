@@ -32,7 +32,7 @@ import { Badge } from "@/components/ui/badge";
 import { api } from "@/lib/api";
 import { useLanguage } from "@/lib/i18n";
 import type { Member, MemberProgress, ProjectSummary } from "@/lib/types";
-import { formatShortDate } from "@/lib/utils";
+import { formatDeadline } from "@/lib/utils";
 import { motion } from "motion/react";
 
 export function TeamPage({
@@ -344,7 +344,7 @@ export function TeamPage({
                             <div className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
                               <span>{task.project_name}</span>
                               <span>· {t("Due")} {task.due_date
-                                ? formatShortDate(task.due_date, language === "id" ? "id-ID" : "en-US")
+                                ? formatDeadline(task.due_date, language === "id" ? "id-ID" : "en-US")
                                 : t("No due date")}</span>
                               <OverdueBadge
                                 isOverdue={task.is_overdue}

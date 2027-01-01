@@ -18,6 +18,7 @@ export interface Project {
   name: string;
   semester: string | null;
   deadline: string | null;
+  courses?: string[];
 }
 
 export interface ClassScheduleRow {
@@ -41,6 +42,7 @@ export interface TaskRow {
   assignee_id: number;
   title: string;
   matkul: string | null;
+  description?: string | null;
   status: TaskStatus;
   proof_url: string | null;
   review_status: TaskReviewStatus | null;

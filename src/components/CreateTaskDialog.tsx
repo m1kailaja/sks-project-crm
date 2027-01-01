@@ -46,6 +46,7 @@ export function CreateTaskDialog({
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState("");
   const [matkul, setMatkul] = useState("");
+  const [description, setDescription] = useState("");
   const [projectId, setProjectId] = useState<string>(
     defaultProjectId ? String(defaultProjectId) : projects[0] ? String(projects[0].id) : ""
   );
@@ -54,6 +55,7 @@ export function CreateTaskDialog({
     return initial ? [String(initial)] : [];
   });
   const [dueDate, setDueDate] = useState("");
+  const [dueTime, setDueTime] = useState("23:59");
   const [proofUrl, setProofUrl] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -67,6 +69,10 @@ export function CreateTaskDialog({
             ? String(projects[0].id)
             : ""
       );
+      setMatkul("");
+      setDescription("");
+      setDueDate("");
+      setDueTime("23:59");
       const initial = defaultAssigneeId ?? members[0]?.id;
       setAssigneeIds(initial ? [String(initial)] : []);
       setError(null);
@@ -89,12 +95,15 @@ export function CreateTaskDialog({
         project_id: Number(projectId),
         assignee_ids: assigneeIds.map(Number),
         matkul: matkul.trim() || null,
-        due_date: dueDate || null,
+        description: description.trim() || null,
+        due_date: dueDate ? `${dueDate}T${dueTime}` : null,
         proof_url: proofUrl.trim() || null,
       });
       setTitle("");
       setMatkul("");
+      setDescription("");
       setDueDate("");
+      setDueTime("23:59");
       setProofUrl("");
       setOpen(false);
       await onCreated();
@@ -106,6 +115,8 @@ export function CreateTaskDialog({
   }
 
   const disabled = projects.length === 0 || members.length === 0;
+  const selectedProject = projects.find((project) => String(project.id) === projectId);
+  const projectCourses = selectedProject?.courses ?? [];
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -139,14 +150,20 @@ export function CreateTaskDialog({
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
               <Label htmlFor="task-project">{t("Project")}</Label>
-              <Select value={projectId} onValueChange={setProjectId}>
+              <Select
+                value={projectId}
+                onValueChange={(value) => {
+                  setProjectId(value);
+                  setMatkul("");
+                }}
+              >
                 <SelectTrigger id="task-project">
                   <SelectValue placeholder={t("Choose project")} />
                 </SelectTrigger>
                 <SelectContent>
                   {projects.map((p) => (
                     <SelectItem key={p.id} value={String(p.id)}>
-                      {p.name}
+                      {p.name}{p.semester ? ` · ${p.semester}` : ""}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -156,13 +173,30 @@ export function CreateTaskDialog({
               <Label htmlFor="task-matkul">
                 {t("Course (Matkul)")} <span className="font-normal text-muted-foreground">({t("Optional")})</span>
               </Label>
-              <Input
-                id="task-matkul"
-                maxLength={120}
-                placeholder={t("e.g., Management Information Systems")}
-                value={matkul}
-                onChange={(e) => setMatkul(e.target.value)}
-              />
+              {projectCourses.length > 0 ? (
+                <Select
+                  value={matkul || "none"}
+                  onValueChange={(value) => setMatkul(value === "none" ? "" : value)}
+                >
+                  <SelectTrigger id="task-matkul">
+                    <SelectValue placeholder={t("Choose a course (optional)")} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">{t("Not linked to a course")}</SelectItem>
+                    {projectCourses.map((course) => (
+                      <SelectItem key={course} value={course}>{course}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              ) : (
+                <Input
+                  id="task-matkul"
+                  maxLength={120}
+                  placeholder={t("e.g., Management Information Systems")}
+                  value={matkul}
+                  onChange={(e) => setMatkul(e.target.value)}
+                />
+              )}
             </div>
             <div className="space-y-1.5 sm:col-span-2">
               <Label>{t("Assign to")}</Label>
@@ -188,14 +222,39 @@ export function CreateTaskDialog({
               </div>
             </div>
           </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="task-description">
+              {t("Short description (optional)")}
+            </Label>
+            <textarea
+              id="task-description"
+              rows={2}
+              maxLength={280}
+              placeholder={t("Add a short note about this task")}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              className="w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            />
+          </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
-              <Label htmlFor="task-due">{t("Due date")}</Label>
+              <Label htmlFor="task-due">{t("Due date")} ({t("WIB")})</Label>
               <Input
                 id="task-due"
                 type="date"
                 value={dueDate}
                 onChange={(e) => setDueDate(e.target.value)}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="task-due-time">{t("Due time")} ({t("WIB")})</Label>
+              <Input
+                id="task-due-time"
+                type="time"
+                value={dueTime}
+                onChange={(e) => setDueTime(e.target.value)}
+                disabled={!dueDate}
+                required={Boolean(dueDate)}
               />
             </div>
             <div className="space-y-1.5">

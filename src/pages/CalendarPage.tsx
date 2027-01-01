@@ -148,6 +148,7 @@ export function CalendarPage({
         date: t.due_date.slice(0, 10),
         title: t.title,
         subtitle: t.project_name,
+        time: t.due_date.slice(11, 16),
         kind:
           t.status === "done"
             ? "done"
@@ -469,6 +470,12 @@ export function CalendarPage({
                           {t(KIND_LABELS[e.kind])} ·{" "}
                           <span className="font-medium text-muted-foreground">{t(e.subtitle)}</span>
                         </span>
+                        {e.time ? (
+                          <span className="inline-flex items-center gap-1 text-xs font-semibold text-muted-foreground">
+                            <Clock3 className="size-3.5" />
+                            {e.time} WIB
+                          </span>
+                        ) : null}
                         {e.people.length > 0 && (
                           <span className="mt-1.5 block">
                             <FernlyAvatarStack members={e.people} ring="var(--muted)" size={26} />

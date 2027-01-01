@@ -12,12 +12,12 @@ SKS Project helps a small team organize work in one place. PMs can create projec
 
 | Area | Includes |
 |---|---|
-| **Projects** | Track project deadlines, task totals, and completion. |
-| **Shared tasks** | Assign a task to multiple people while keeping one shared status. |
+| **Projects** | Track project deadlines, task totals, and completion; set a project-specific course list. |
+| **Shared tasks** | Assign a task to multiple people while keeping one shared status, with a course dropdown, short description, and WIB deadline time (defaults to 23:59). |
 | **Team dashboard** | See personal assignments, team workload, overdue tasks, and project progress. |
 | **Private help** | Start a task-linked conversation with a teammate or PM; only participants can read it. |
 | **Team accounts** | Sign in with usernames, invite teammates, issue password resets, and promote or demote members. |
-| **Project Vault** | Save, search, and organize Drive and Git links. |
+| **Project Vault** | Save, search, and organize Drive and Git links; filter by project and course. |
 
 ### Roles
 
@@ -120,6 +120,7 @@ This project uses Cloudflare Workers and D1. Before deployment:
    ```bash
    npm run db:migrate:remote
    ```
+   Run this before deploying whenever the project includes new migrations.
 4. Configure production secrets and verify the sign-in routes are reachable. Set a random one-time `BOOTSTRAP_KEY` with `npx wrangler secret put BOOTSTRAP_KEY`. Do not enable `DEV_AUTH_BYPASS` in production.
 5. Build and deploy:
    ```bash
@@ -138,7 +139,7 @@ npx wrangler secret put VAPID_SUBJECT
 
 Use a real contact such as `mailto:you@example.com` for `VAPID_SUBJECT`. For local development, put all three values in the ignored `.dev.vars` file. Never commit the private key.
 
-The Worker sends attendance reminders 30 minutes after scheduled weekly classes to subscribed active workspace members, including PMs. The cron runs every minute for class reminders; deadline checks run every 15 minutes, and review decisions go to subscribed assignees. Members can enable or disable push from Settings. Apply all pending migrations, including `0011_workspace_archive.sql`, before deploying this version.
+The Worker sends attendance reminders 30 minutes after scheduled weekly classes to subscribed active workspace members, including PMs. The cron runs every minute for class reminders; deadline checks run every 15 minutes, and review decisions go to subscribed assignees. Deadline reminders stay at 09.00 WIB the day before. Members can enable or disable push from Settings. Apply all pending migrations, including `0013_task_deadline_time.sql`, before deploying this version.
 
 Do **not** run `npm run db:seed:remote` for a real team workspace.
 

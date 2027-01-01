@@ -1319,6 +1319,110 @@ describe("R3 & R4: Tasks API & permission checks", () => {
     expect(mineData.tasks.some((t) => t.title === "Write final unit tests" && t.status === "todo")).toBe(true);
   });
 
+  it("uses a project's course list for tasks and filters Vault links by course", async () => {
+    const pmToken = await signAccessToken("alex.pm@team.edu");
+    const headers = {
+      "Cf-Access-Jwt-Assertion": pmToken,
+      "Content-Type": "application/json",
+    };
+    const projectRes = await req("/api/projects", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        name: "Semester 4 Course Catalog",
+        semester: "Semester 4",
+        courses: ["Web Programming 2", "web programming 2", "Database Systems"],
+      }),
+    });
+    expect(projectRes.status).toBe(201);
+    const createdProject = (await projectRes.json()) as {
+      project: { id: number; courses: string[] };
+    };
+    expect(createdProject.project.courses).toEqual(["Web Programming 2", "Database Systems"]);
+
+    const projectsRes = await req("/api/projects", {
+      headers: { "Cf-Access-Jwt-Assertion": pmToken },
+    });
+    const projectsData = (await projectsRes.json()) as {
+      projects: Array<{ id: number; courses: string[] }>;
+    };
+    expect(projectsData.projects.find((project) => project.id === createdProject.project.id)?.courses)
+      .toEqual(["Web Programming 2", "Database Systems"]);
+
+    const taskRes = await req("/api/tasks", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        project_id: createdProject.project.id,
+        assignee_id: 2,
+        title: "Build course dropdown",
+        matkul: "Web Programming 2",
+        description: "Use the selected project's course list.",
+      }),
+    });
+    expect(taskRes.status).toBe(201);
+    const createdTask = (await taskRes.json()) as {
+      task: { id: number; matkul: string; description: string };
+    };
+    expect(createdTask.task).toMatchObject({
+      matkul: "Web Programming 2",
+      description: "Use the selected project's course list.",
+    });
+
+    const tasksRes = await req(`/api/tasks?project_id=${createdProject.project.id}`, {
+      headers: { "Cf-Access-Jwt-Assertion": pmToken },
+    });
+    const tasksData = (await tasksRes.json()) as {
+      tasks: Array<{ id: number; description: string | null }>;
+    };
+    expect(tasksData.tasks.find((task) => task.id === createdTask.task.id)?.description)
+      .toBe("Use the selected project's course list.");
+
+    const invalidTaskRes = await req("/api/tasks", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        project_id: createdProject.project.id,
+        assignee_id: 2,
+        title: "Invalid course",
+        matkul: "Course not in this project",
+      }),
+    });
+    expect(invalidTaskRes.status).toBe(400);
+
+    const invalidFileRes = await req("/api/files", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        project_id: createdProject.project.id,
+        title: "Wrong course link",
+        matkul: "Course not in this project",
+        drive_url: "https://drive.google.com/file/d/wrong-course/view",
+      }),
+    });
+    expect(invalidFileRes.status).toBe(400);
+
+    const fileRes = await req("/api/files", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        project_id: createdProject.project.id,
+        title: "Course lecture notes",
+        matkul: "Web Programming 2",
+        drive_url: "https://drive.google.com/file/d/course-notes/view",
+      }),
+    });
+    expect(fileRes.status).toBe(201);
+    const filteredFilesRes = await req(
+      `/api/files?project_id=${createdProject.project.id}&matkul=Web%20Programming%202`,
+      { headers: { "Cf-Access-Jwt-Assertion": pmToken } }
+    );
+    const filteredFiles = (await filteredFilesRes.json()) as {
+      files: Array<{ title: string }>;
+    };
+    expect(filteredFiles.files.map((file) => file.title)).toContain("Course lecture notes");
+  });
+
   it("shares one task across assignees and lets any assignee update its shared status", async () => {
     const pmToken = await signAccessToken("alex.pm@team.edu");
     const mayaToken = await signAccessToken("maya@team.edu");
@@ -1701,7 +1805,7 @@ describe("R3 & R4: Tasks API & permission checks", () => {
     const serverPublicKey = publicBytes.toString("base64url");
     const endpoint = "https://fcm.googleapis.com/subscription/scheduled";
     await testDb.db.prepare(
-      "UPDATE tasks SET due_date = '2025-01-03', status = 'doing' WHERE id = 8"
+      "UPDATE tasks SET due_date = '2025-01-03T08:30', status = 'doing' WHERE id = 8"
     ).run();
     await testDb.db.prepare(
       "INSERT INTO push_subscriptions (member_id, endpoint, p256dh, auth) VALUES (?, ?, ?, ?)"

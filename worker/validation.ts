@@ -48,6 +48,25 @@ const optionalDateSchema = z
     message: "Date must use YYYY-MM-DD format",
   });
 
+const optionalTaskDeadlineSchema = z
+  .string()
+  .trim()
+  .transform((value) => (value === "" ? null : value))
+  .nullable()
+  .optional()
+  .refine((value) => {
+    if (!value) return true;
+    const match = /^(\d{4}-\d{2}-\d{2})(?:T([01]\d|2[0-3]):[0-5]\d)?$/.exec(value);
+    if (!match) return false;
+    const parsedDate = Date.parse(`${match[1]}T00:00:00.000Z`);
+    return Number.isFinite(parsedDate) && new Date(parsedDate).toISOString().slice(0, 10) === match[1];
+  }, {
+    message: "Deadline must use YYYY-MM-DDTHH:mm format",
+  })
+  .transform((value) =>
+    value && /^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T23:59` : value
+  );
+
 export const createProjectSchema = z.object({
   name: z.string().trim().min(1, "Project name is required").max(160),
   semester: z
@@ -58,6 +77,19 @@ export const createProjectSchema = z.object({
     .nullable()
     .optional(),
   deadline: optionalDateSchema,
+  courses: z
+    .array(z.string().trim().min(1, "Course name is required").max(120))
+    .max(80, "A project can have at most 80 courses")
+    .optional()
+    .default([])
+    .transform((courses) => {
+      const unique = new Map<string, string>();
+      for (const course of courses) {
+        const key = course.toLowerCase();
+        if (!unique.has(key)) unique.set(key, course);
+      }
+      return [...unique.values()];
+    }),
 });
 
 export const createTaskSchema = z.object({
@@ -66,7 +98,8 @@ export const createTaskSchema = z.object({
   assignee_id: z.coerce.number().int().positive().optional(),
   title: z.string().trim().min(1, "Task title is required").max(220),
   matkul: z.string().trim().max(120).transform((v) => v === "" ? null : v).nullable().optional(),
-  due_date: optionalDateSchema,
+  description: z.string().trim().max(280).transform((v) => v === "" ? null : v).nullable().optional(),
+  due_date: optionalTaskDeadlineSchema,
   proof_url: optionalUrlSchema,
 }).transform((data) => ({
   ...data,
@@ -81,7 +114,8 @@ export const updateTaskSchema = z
     proof_url: optionalUrlSchema,
     title: z.string().trim().min(1).max(220).optional(),
     matkul: z.string().trim().max(120).transform((v) => v === "" ? null : v).nullable().optional(),
-    due_date: optionalDateSchema,
+    description: z.string().trim().max(280).transform((v) => v === "" ? null : v).nullable().optional(),
+    due_date: optionalTaskDeadlineSchema,
     assignee_id: z.coerce.number().int().positive().optional(),
     assignee_ids: z.array(z.coerce.number().int().positive()).min(1).max(50).optional(),
   })
@@ -91,6 +125,7 @@ export const updateTaskSchema = z
       data.proof_url !== undefined ||
       data.title !== undefined ||
       data.matkul !== undefined ||
+      data.description !== undefined ||
       data.due_date !== undefined ||
       data.assignee_id !== undefined ||
       data.assignee_ids !== undefined,

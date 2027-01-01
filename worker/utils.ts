@@ -21,13 +21,33 @@ export function parseTimestampMs(raw: string | null | undefined): number {
 }
 
 export function enrichTask(row: TaskRow, now: Date = new Date()): TaskDTO {
-  const today = getTodayDateUTC(now);
-  const due = row.due_date ? row.due_date.slice(0, 10) : null;
+  const nowParts = new Map(
+    new Intl.DateTimeFormat("en-US", {
+      timeZone: "Asia/Jakarta",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23",
+    })
+      .formatToParts(now)
+      .map((part) => [part.type, part.value])
+  );
+  const today = `${nowParts.get("year")}-${nowParts.get("month")}-${nowParts.get("day")}`;
+  const nowJakarta = `${today}T${nowParts.get("hour")}:${nowParts.get("minute")}:${nowParts.get("second")}`;
+  const due = row.due_date
+    ? /^\d{4}-\d{2}-\d{2}$/.test(row.due_date)
+      ? `${row.due_date}T23:59:00`
+      : `${row.due_date.slice(0, 16)}:00`
+    : null;
+  const dueDate = due?.slice(0, 10) ?? null;
   const isNotDone = row.status !== "done";
 
+  const isOverdue = isNotDone && due !== null && nowJakarta > due;
   const daysOverdue =
-    isNotDone && due && due < today ? Math.max(1, diffDaysUTC(due, today)) : 0;
-  const isOverdue = daysOverdue > 0;
+    isOverdue && dueDate ? Math.max(1, diffDaysUTC(dueDate, today)) : 0;
 
   const updatedMs = parseTimestampMs(row.updated_at);
   const daysSinceUpdate = Number.isNaN(updatedMs)
