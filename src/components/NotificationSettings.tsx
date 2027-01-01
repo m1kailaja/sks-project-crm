@@ -1,7 +1,17 @@
 import { useEffect, useState } from "react";
-import { Bell, BellOff, LoaderCircle } from "lucide-react";
+import { Bell, BellOff, Check, Copy, LoaderCircle } from "lucide-react";
 import { api } from "@/lib/api";
 import { useLanguage } from "@/lib/i18n";
+
+declare global {
+  interface Navigator {
+    brave?: {
+      isBrave: () => Promise<boolean>;
+    };
+  }
+}
+
+const BRAVE_PRIVACY_SETTINGS_ADDRESS = "brave://settings/privacy";
 
 function decodeApplicationServerKey(value: string): Uint8Array {
   const normalized = value.replace(/-/g, "+").replace(/_/g, "/");
@@ -17,6 +27,8 @@ export function NotificationSettings() {
   const [subscribed, setSubscribed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [pushServiceHelp, setPushServiceHelp] = useState<"brave" | "network" | null>(null);
+  const [settingsAddressCopied, setSettingsAddressCopied] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -37,6 +49,8 @@ export function NotificationSettings() {
 
   async function toggleNotifications() {
     setError(null);
+    setPushServiceHelp(null);
+    setSettingsAddressCopied(false);
     setBusy(true);
     try {
       if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
@@ -83,9 +97,35 @@ export function NotificationSettings() {
       });
       setSubscribed(true);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : t("Could not update notification settings."));
+      if (
+        reason instanceof Error
+        && (reason.name === "AbortError" || /push service error/i.test(reason.message))
+      ) {
+        const isBrave = await navigator.brave?.isBrave().catch((detectionError: unknown) => {
+          console.error("Could not detect Brave while handling push registration.", detectionError);
+          return false;
+        }) ?? false;
+        if (isBrave) {
+          setPushServiceHelp("brave");
+        } else {
+          console.error("Push registration failed in a non-Brave browser.", reason);
+          setPushServiceHelp("network");
+        }
+      } else {
+        setError(reason instanceof Error ? reason.message : t("Could not update notification settings."));
+      }
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function copyBraveSettingsAddress() {
+    try {
+      await navigator.clipboard.writeText(BRAVE_PRIVACY_SETTINGS_ADDRESS);
+      setSettingsAddressCopied(true);
+    } catch (reason) {
+      console.error("Could not copy Brave privacy settings address.", reason);
+      setError(t("Could not copy automatically. Select and copy the address."));
     }
   }
 
@@ -128,6 +168,32 @@ export function NotificationSettings() {
       {error ? (
         <p role="alert" className="rounded-xl bg-[var(--fy-rose-bg)] px-4 py-3 text-sm text-[var(--fy-rose)]">
           {error}
+        </p>
+      ) : null}
+      {pushServiceHelp === "brave" ? (
+        <div role="alert" className="rounded-xl bg-[var(--fy-rose-bg)] px-4 py-3 text-sm text-[var(--fy-rose)]">
+          <p>{t("Brave needs Google push messaging enabled before it can register notifications.")}</p>
+          <p className="mt-2">{t("Open this address in Brave's address bar:")}</p>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <code className="select-all rounded bg-background px-2 py-1 text-foreground">
+              {BRAVE_PRIVACY_SETTINGS_ADDRESS}
+            </code>
+            <button
+              type="button"
+              onClick={() => void copyBraveSettingsAddress()}
+              className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs text-foreground"
+            >
+              {settingsAddressCopied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+              {t(settingsAddressCopied ? "Copied" : "Copy")}
+            </button>
+          </div>
+          <p className="mt-2">
+            {t('Enable "Use Google services for push messaging", restart Brave, then try again.')}
+          </p>
+        </div>
+      ) : pushServiceHelp === "network" ? (
+        <p role="alert" className="rounded-xl bg-[var(--fy-rose-bg)] px-4 py-3 text-sm text-[var(--fy-rose)]">
+          {t("Push registration failed. Check your network, VPN, or DNS settings, then retry.")}
         </p>
       ) : null}
       <p className="text-xs text-muted-foreground">
