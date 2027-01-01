@@ -161,7 +161,7 @@ tests/          API and permission tests
 
 ## Security notes
 
-- Passwords are stored as salted PBKDF2-SHA-256 hashes.
+- Passwords are stored as salted PBKDF2-SHA-256 hashes with 100,000 iterations, within Cloudflare Workers' Web Crypto limit.
 - Five consecutive incorrect password attempts for the same username and client IP trigger a three-minute sign-in lockout.
 - Session tokens are random, stored hashed, and sent in HttpOnly cookies.
 - Invite and reset codes are one-time, expiring links; share them privately.

@@ -1,4 +1,5 @@
-const PBKDF2_ITERATIONS = 210_000;
+const PBKDF2_ITERATIONS = 100_000;
+const MAX_PBKDF2_ITERATIONS = 100_000;
 
 function toBase64(bytes: Uint8Array): string {
   let binary = "";
@@ -37,7 +38,7 @@ export async function verifyPassword(
     algorithm !== "pbkdf2" ||
     !Number.isInteger(iterations) ||
     iterations < 100_000 ||
-    iterations > 1_000_000 ||
+    iterations > MAX_PBKDF2_ITERATIONS ||
     !saltText ||
     !hashText
   ) {

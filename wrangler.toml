@@ -15,7 +15,7 @@ crons = ["* * * * *"]
 [[d1_databases]]
 binding = "DB"
 database_name = "team-dashboard-db"
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+database_id = "324f51f7-1af9-4569-944c-e60f98802935"
 migrations_dir = "migrations"
 
 [vars]
