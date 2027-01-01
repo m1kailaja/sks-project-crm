@@ -14,6 +14,7 @@ import { useLanguage, type Language } from "@/lib/i18n";
 import type { Member } from "@/lib/types";
 import { api } from "@/lib/api";
 import { NotificationSettings } from "@/components/NotificationSettings";
+import { ResetMemberPasswordDialog } from "@/components/ResetMemberPasswordDialog";
 
 type Theme = "light" | "dark";
 type SetTab = "look" | "notifications" | "profile";
@@ -311,7 +312,13 @@ export function SettingsPage({
                   </dl>
 
                   {authMode === "password" && (
-                    <div className="border-t pt-5">
+                    <div className="flex flex-wrap gap-2 border-t pt-5">
+                      {me.is_system_admin === 1 && (
+                        <ResetMemberPasswordDialog
+                          memberId={me.id}
+                          memberName={me.name}
+                        />
+                      )}
                       <button
                         type="button"
                         onClick={onLogout}
