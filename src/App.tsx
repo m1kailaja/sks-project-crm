@@ -21,6 +21,7 @@ import {
   Bell,
   Building2,
   CalendarDays,
+  Check,
   Ellipsis,
   Flag,
   FolderArchive,
@@ -65,6 +66,7 @@ import type {
   AdminDashboardData,
   ClassSchedule,
   Member,
+  NotificationItem,
   ProgressResponse,
   ProjectSummary,
   TaskItem,
@@ -351,7 +353,7 @@ function Sidebar({
         ))}
       </div>
 
-      <div className="fy-swirl mx-[18px] mt-auto rounded-[20px] px-4 pb-4 pt-[18px]">
+      <div className="fy-swirl mx-[18px] mt-6 shrink-0 rounded-[20px] px-4 pb-4 pt-[18px] lg:mt-auto">
         <span className="grid h-[26px] w-[26px] place-items-center rounded-full bg-[#eef6f1] text-[#071a10]">
           <Flag className="h-[14px] w-[14px]" strokeWidth={2} />
         </span>
@@ -385,6 +387,143 @@ function Sidebar({
 
 /* ----------------------------------------------------------- Mobile TabBar */
 
+function useBodyScrollLock(locked: boolean) {
+  useEffect(() => {
+    if (!locked) return;
+    const html = document.documentElement;
+    const body = document.body;
+    const prevHtmlOverflow = html.style.overflow;
+    const prevBodyOverflow = body.style.overflow;
+    const prevBodyTouchAction = body.style.touchAction;
+    html.style.overflow = "hidden";
+    body.style.overflow = "hidden";
+    body.style.touchAction = "none";
+    return () => {
+      html.style.overflow = prevHtmlOverflow;
+      body.style.overflow = prevBodyOverflow;
+      body.style.touchAction = prevBodyTouchAction;
+    };
+  }, [locked]);
+}
+
+type SearchSuggestion =
+  | { kind: "task"; id: number; label: string; meta: string; task: TaskItem }
+  | { kind: "project"; id: number; label: string; meta: string; project: ProjectSummary }
+  | { kind: "member"; id: number; label: string; meta: string; member: Member };
+
+function buildSearchSuggestions(
+  rawQuery: string,
+  tasks: TaskItem[],
+  projects: ProjectSummary[],
+  members: Member[],
+  t: (key: string) => string
+): SearchSuggestion[] {
+  const needle = rawQuery.trim().toLowerCase();
+  if (!needle) return [];
+
+  const rank = (value: string) => {
+    const lower = value.toLowerCase();
+    if (lower.startsWith(needle)) return 0;
+    if (lower.includes(needle)) return 1;
+    return 2;
+  };
+
+  const taskMatches: SearchSuggestion[] = tasks
+    .filter(
+      (task) =>
+        task.title.toLowerCase().includes(needle) ||
+        (task.project_name ?? "").toLowerCase().includes(needle)
+    )
+    .sort((a, b) => rank(a.title) - rank(b.title))
+    .slice(0, 3)
+    .map((task) => ({
+      kind: "task",
+      id: task.id,
+      label: task.title,
+      meta: task.project_name ? `${t("Tasks")} · ${task.project_name}` : t("Tasks"),
+      task,
+    }));
+
+  const projectMatches: SearchSuggestion[] = projects
+    .filter((project) => project.name.toLowerCase().includes(needle))
+    .sort((a, b) => rank(a.name) - rank(b.name))
+    .slice(0, 2)
+    .map((project) => ({
+      kind: "project",
+      id: project.id,
+      label: project.name,
+      meta: t("Projects"),
+      project,
+    }));
+
+  const memberMatches: SearchSuggestion[] = members
+    .filter(
+      (member) =>
+        member.name.toLowerCase().includes(needle) ||
+        (member.username ?? "").toLowerCase().includes(needle) ||
+        member.email.toLowerCase().includes(needle)
+    )
+    .sort((a, b) => rank(a.name) - rank(b.name))
+    .slice(0, 2)
+    .map((member) => ({
+      kind: "member",
+      id: member.id,
+      label: member.name,
+      meta:
+        member.is_system_admin === 1
+          ? t("System admin")
+          : member.role === "pm"
+            ? "PM"
+            : t("Member"),
+      member,
+    }));
+
+  return [...taskMatches, ...projectMatches, ...memberMatches].slice(0, 6);
+}
+
+function SearchSuggestionsList({
+  suggestions,
+  onSelect,
+}: {
+  suggestions: SearchSuggestion[];
+  onSelect: (item: SearchSuggestion) => void;
+}) {
+  return (
+    <ul className="grid gap-0.5" role="listbox">
+      {suggestions.map((item) => {
+        const Icon =
+          item.kind === "task"
+            ? SquareCheckBig
+            : item.kind === "project"
+              ? FolderKanban
+              : Users;
+        return (
+          <li key={`${item.kind}-${item.id}`} role="option" aria-selected={false}>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => onSelect(item)}
+              className="fy-focus-in flex w-full cursor-pointer items-center gap-2.5 rounded-[12px] px-2.5 py-2 text-left transition-colors hover:bg-muted"
+            >
+              <span className="grid h-8 w-8 flex-none place-items-center rounded-[10px] bg-muted text-muted-foreground">
+                <Icon className="h-4 w-4" strokeWidth={1.8} />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[13.5px] font-medium text-foreground">
+                  {item.label}
+                </span>
+                <span className="block truncate text-[11.5px] text-muted-foreground">
+                  {item.meta}
+                </span>
+              </span>
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 function TabBar({
   view,
   onGo,
@@ -398,6 +537,7 @@ function TabBar({
 }) {
   const { t } = useLanguage();
   const [open, setOpen] = useState(false);
+  useBodyScrollLock(open);
   const moreRef = useRef<HTMLButtonElement | null>(null);
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const sheetId = useId();
@@ -582,22 +722,41 @@ function TabBar({
 /* ----------------------------------------------------- Notifications Tray */
 
 function AlertTray({
+  me,
+  notifications,
   tasks,
   onGo,
   onOpenTask,
+  onMarkRead,
+  onClearNotifications,
+  onReplyHelp,
+  onResolveHelp,
+  onApproveTask,
+  onMarkTaskDone,
   teamTarget,
   onClose,
   bellRef,
 }: {
+  me: Member;
+  notifications: NotificationItem[];
   tasks: TaskItem[];
   onGo: (tab: AppTab) => void;
   onOpenTask: (task: TaskItem) => void;
+  onMarkRead: (id: number) => Promise<void>;
+  onClearNotifications: () => Promise<void>;
+  onReplyHelp: (requestId: number, notificationId: number, message: string) => Promise<void>;
+  onResolveHelp: (requestId: number, notificationId: number) => Promise<void>;
+  onApproveTask: (taskId: number, notificationId: number) => Promise<void>;
+  onMarkTaskDone: (task: TaskItem) => Promise<void>;
   teamTarget: AppTab;
   onClose: () => void;
   bellRef: RefObject<HTMLButtonElement | null>;
 }) {
   const { t } = useLanguage();
   const ref = useRef<HTMLDivElement | null>(null);
+  const [replyOpenId, setReplyOpenId] = useState<number | null>(null);
+  const [replyDrafts, setReplyDrafts] = useState<Record<number, string>>({});
+  const [busyKey, setBusyKey] = useState<string | null>(null);
   const alerts = tasks
     .filter((t) => t.is_overdue || t.is_stale)
     .sort((a, b) => Number(b.is_overdue) - Number(a.is_overdue) || b.days_overdue - a.days_overdue)
@@ -635,34 +794,199 @@ function AlertTray({
       animate={{ opacity: 1, scale: 1, y: 0 }}
       exit={{ opacity: 0, scale: 0.96, y: -4, transition: { duration: 0.14 } }}
       transition={{ type: "spring", bounce: 0, duration: 0.3 }}
-      className="fixed inset-x-3 top-[76px] z-50 origin-top-right rounded-[20px] bg-card p-4 shadow-[var(--fy-pop)] sm:absolute sm:inset-x-auto sm:right-[-8px] sm:top-[calc(100%+12px)] sm:w-[360px]"
+      className="fixed inset-x-3 top-[76px] z-50 max-h-[75dvh] origin-top-right overflow-y-auto rounded-[20px] bg-card p-4 shadow-[var(--fy-pop)] sm:absolute sm:inset-x-auto sm:right-[-8px] sm:top-[calc(100%+12px)] sm:w-[400px]"
     >
-      <div className="mb-2.5 flex items-center justify-between">
+      <div className="mb-2.5 flex items-center justify-between gap-2">
         <p className="font-semibold">{t("Alerts")}</p>
-        <button
-          type="button"
-          onClick={() => {
-            onGo(teamTarget);
-            onClose();
-          }}
-          className="fy-focus cursor-pointer rounded-md text-[13px] font-semibold text-[var(--fy-text)] hover:underline hover:underline-offset-[3px]"
-        >
-          {t(teamTarget === "workspaces" ? "Manage groups" : "View team")}
-        </button>
+        <div className="flex items-center gap-3">
+          {notifications.length > 0 && (
+            <button
+              type="button"
+              onClick={() => void onClearNotifications()}
+              className="fy-focus cursor-pointer rounded-md text-xs font-semibold text-muted-foreground hover:text-foreground"
+            >
+              {t("Clear notifications")}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              onGo(teamTarget);
+              onClose();
+            }}
+            className="fy-focus cursor-pointer rounded-md text-[13px] font-semibold text-[var(--fy-text)] hover:underline hover:underline-offset-[3px]"
+          >
+            {t(teamTarget === "workspaces" ? "Manage groups" : "View team")}
+          </button>
+        </div>
       </div>
-      {alerts.length === 0 ? (
+
+      {notifications.length > 0 && (
+        <ul className="mb-3 grid gap-2">
+          {notifications.slice(0, 8).map((n) => {
+            const isHelp = n.kind === "help_request" || n.kind === "help_reply";
+            const isReview = n.kind === "task_review";
+            const canApprove =
+              isReview &&
+              me.role === "pm" &&
+              n.task_id !== null &&
+              n.task_review_status === "pending";
+            const draft = replyDrafts[n.id] ?? "";
+            return (
+              <li
+                key={`notif-${n.id}`}
+                className={`rounded-[14px] p-2.5 text-[13px] leading-[1.4] ${
+                  n.is_read === 0
+                    ? "bg-[var(--fy-soft)] ring-1 ring-[var(--fy-600)]/25"
+                    : "bg-muted/60"
+                }`}
+              >
+                <div className="flex items-start gap-2.5">
+                  <span
+                    className={`mt-0.5 grid h-8 w-8 flex-none place-items-center rounded-full ${
+                      isHelp
+                        ? "bg-sky-100 text-sky-700 dark:bg-sky-950 dark:text-sky-200"
+                        : "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-200"
+                    }`}
+                  >
+                    {isHelp ? <LifeBuoy className="h-4 w-4" /> : <Check className="h-4 w-4" />}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <b className="truncate font-semibold text-foreground">{n.title}</b>
+                      {n.is_read === 0 && (
+                        <span className="h-2 w-2 flex-none rounded-full bg-[var(--fy-700)]" />
+                      )}
+                    </div>
+                    <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{n.body}</p>
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                      {isHelp && n.help_request_id !== null && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setReplyOpenId((cur) => (cur === n.id ? null : n.id))
+                            }
+                            className="cursor-pointer rounded-lg bg-card px-2.5 py-1 text-xs font-semibold text-foreground shadow-[inset_0_0_0_1px_var(--border)] hover:bg-muted"
+                          >
+                            {t("Reply")}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyKey === `resolve-${n.id}`}
+                            onClick={async () => {
+                              setBusyKey(`resolve-${n.id}`);
+                              try {
+                                await onResolveHelp(n.help_request_id!, n.id);
+                              } finally {
+                                setBusyKey(null);
+                              }
+                            }}
+                            className="cursor-pointer rounded-lg bg-[var(--fy-700)] px-2.5 py-1 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50"
+                          >
+                            {t("Resolve")}
+                          </button>
+                        </>
+                      )}
+                      {canApprove && (
+                        <button
+                          type="button"
+                          disabled={busyKey === `approve-${n.id}`}
+                          onClick={async () => {
+                            setBusyKey(`approve-${n.id}`);
+                            try {
+                              await onApproveTask(n.task_id!, n.id);
+                            } finally {
+                              setBusyKey(null);
+                            }
+                          }}
+                          className="cursor-pointer rounded-lg bg-[var(--fy-700)] px-2.5 py-1 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50"
+                        >
+                          {t("Approve")}
+                        </button>
+                      )}
+                      {n.task_id !== null && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const targetTask = tasks.find((tItem) => tItem.id === n.task_id);
+                            if (n.is_read === 0) void onMarkRead(n.id);
+                            if (targetTask) {
+                              onOpenTask(targetTask);
+                            } else {
+                              onGo("my-tasks");
+                              onClose();
+                            }
+                          }}
+                          className="cursor-pointer rounded-lg bg-card px-2.5 py-1 text-xs font-semibold text-foreground shadow-[inset_0_0_0_1px_var(--border)] hover:bg-muted"
+                        >
+                          {t("Open")}
+                        </button>
+                      )}
+                      {n.is_read === 0 && (
+                        <button
+                          type="button"
+                          onClick={() => void onMarkRead(n.id)}
+                          className="cursor-pointer rounded-lg px-2 py-1 text-xs font-medium text-muted-foreground hover:text-foreground"
+                        >
+                          {t("Mark read")}
+                        </button>
+                      )}
+                    </div>
+                    {isHelp && n.help_request_id !== null && replyOpenId === n.id && (
+                      <form
+                        className="mt-2 flex gap-1.5"
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          if (!draft.trim()) return;
+                          setBusyKey(`reply-${n.id}`);
+                          try {
+                            await onReplyHelp(n.help_request_id!, n.id, draft.trim());
+                            setReplyDrafts((d) => ({ ...d, [n.id]: "" }));
+                            setReplyOpenId(null);
+                          } finally {
+                            setBusyKey(null);
+                          }
+                        }}
+                      >
+                        <input
+                          type="text"
+                          value={draft}
+                          onChange={(e) =>
+                            setReplyDrafts((d) => ({ ...d, [n.id]: e.target.value }))
+                          }
+                          placeholder={t("Write a quick reply...")}
+                          className="min-w-0 flex-1 rounded-lg border border-border bg-card px-2.5 py-1 text-xs outline-none focus:border-[var(--fy-600)]"
+                        />
+                        <button
+                          type="submit"
+                          disabled={busyKey === `reply-${n.id}` || !draft.trim()}
+                          className="cursor-pointer rounded-lg bg-[var(--fy-700)] px-2.5 py-1 text-xs font-semibold text-white disabled:opacity-50"
+                        >
+                          {t("Send")}
+                        </button>
+                      </form>
+                    )}
+                  </div>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      {alerts.length === 0 && notifications.length === 0 ? (
         <p className="rounded-[14px] bg-muted px-3 py-5 text-center text-sm text-muted-foreground">
           {t("All clear — no overdue or stale tasks right now.")}
         </p>
-      ) : (
+      ) : alerts.length > 0 ? (
         <ul className="grid gap-1.5">
           {alerts.map((task) => (
-            <li key={task.id}>
-              <button
-                type="button"
-                onClick={() => onOpenTask(task)}
-                className="fy-focus flex w-full cursor-pointer items-start gap-3 rounded-[14px] bg-muted/60 p-2.5 text-left text-[13px] leading-[1.4] transition-colors hover:bg-[var(--fy-soft)]"
-              >
+            <li
+              key={task.id}
+              className="rounded-[14px] bg-muted/60 p-2.5 text-[13px] leading-[1.4]"
+            >
+              <div className="flex items-start gap-3">
                 <span
                   className={`mt-0.5 grid h-8 w-8 flex-none place-items-center rounded-full ${
                     task.is_overdue
@@ -676,7 +1000,7 @@ function AlertTray({
                     <Hourglass className="h-4 w-4" />
                   )}
                 </span>
-                <span className="min-w-0">
+                <div className="min-w-0 flex-1">
                   <b className="block truncate font-semibold text-foreground">
                     {task.title}
                   </b>
@@ -691,12 +1015,30 @@ function AlertTray({
                       : t("Stale · {count}d idle", { count: task.days_since_update })}{" "}
                     · {task.assignee_name}
                   </span>
-                </span>
-              </button>
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {me.role === "pm" && task.status !== "done" && (
+                      <button
+                        type="button"
+                        onClick={() => void onMarkTaskDone(task)}
+                        className="cursor-pointer rounded-lg bg-[var(--fy-700)] px-2.5 py-1 text-xs font-semibold text-white hover:opacity-90"
+                      >
+                        {t("Mark done")}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onOpenTask(task)}
+                      className="cursor-pointer rounded-lg bg-card px-2.5 py-1 text-xs font-semibold text-foreground shadow-[inset_0_0_0_1px_var(--border)] hover:bg-muted"
+                    >
+                      {t("Open")}
+                    </button>
+                  </div>
+                </div>
+              </div>
             </li>
           ))}
         </ul>
-      )}
+      ) : null}
     </motion.div>
   );
 }
@@ -749,8 +1091,10 @@ export function App() {
   });
   const [now, setNow] = useState(() => Date.now());
 
-  // Global search
   const [query, setQuery] = useState("");
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const [desktopSearchFocused, setDesktopSearchFocused] = useState(false);
+  useBodyScrollLock(mobileSearchOpen);
   const [trayOpen, setTrayOpen] = useState(false);
   const [toast, setToast] = useState<{ id: number; msg: string } | null>(null);
   const [vaultProjectFilter, setVaultProjectFilter] = useState<string>("all");
@@ -763,6 +1107,7 @@ export function App() {
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [classSchedules, setClassSchedules] = useState<ClassSchedule[]>([]);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [progress, setProgress] = useState<ProgressResponse | null>(null);
   const [adminDashboardAllData, setAdminDashboardAllData] =
     useState<AdminDashboardData | null>(null);
@@ -795,6 +1140,8 @@ export function App() {
 
   const boardRef = useRef<HTMLElement | null>(null);
   const bellRef = useRef<HTMLButtonElement | null>(null);
+  const mobileSearchBtnRef = useRef<HTMLButtonElement | null>(null);
+  const desktopSearchRef = useRef<HTMLFormElement | null>(null);
   const reviewSnapshot = useRef<Map<number, TaskItem["review_status"]>>(new Map());
   const hasReviewSnapshot = useRef(false);
   const pollFailed = useRef(false);
@@ -877,12 +1224,13 @@ export function App() {
         setDevMembers(meRes.devMembers);
       }
 
-      const [membersRes, projectsRes, tasksRes, progressRes, classSchedulesRes] = await Promise.all([
+      const [membersRes, projectsRes, tasksRes, progressRes, classSchedulesRes, notifRes] = await Promise.all([
         api.getMembers(),
         api.getProjects(),
         api.getTasks(),
         api.getProgress(),
         api.getClassSchedules(),
+        api.getNotifications().catch(() => ({ notifications: [], unreadCount: 0 })),
       ]);
 
       setMembers(membersRes.members);
@@ -890,6 +1238,7 @@ export function App() {
       setTasks(tasksRes.tasks);
       setProgress(progressRes);
       setClassSchedules(classSchedulesRes.schedules);
+      setNotifications(notifRes.notifications);
     } catch (err) {
       if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
         setAuthError({
@@ -914,6 +1263,31 @@ export function App() {
   useEffect(() => {
     void loadWorkspace();
   }, [loadWorkspace]);
+
+  useEffect(() => {
+    if (!me) return;
+    const refreshNotifications = () => {
+      if (document.visibilityState === "hidden") return;
+      void api.getNotifications()
+        .then((res) => setNotifications(res.notifications))
+        .catch(() => {});
+    };
+    const refreshAfterTest = () => {
+      void api.getNotifications()
+        .then((res) => setNotifications(res.notifications))
+        .catch((error: unknown) => console.error("Could not refresh notifications after a test.", error));
+    };
+    const interval = window.setInterval(refreshNotifications, 5000);
+    window.addEventListener("focus", refreshNotifications);
+    window.addEventListener("sks-notifications-refresh", refreshAfterTest);
+    document.addEventListener("visibilitychange", refreshNotifications);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", refreshNotifications);
+      window.removeEventListener("sks-notifications-refresh", refreshAfterTest);
+      document.removeEventListener("visibilitychange", refreshNotifications);
+    };
+  }, [me]);
 
   useEffect(() => {
     if (!me) return;
@@ -1081,6 +1455,12 @@ export function App() {
       const title = typeof data.title === "string" ? data.title : "";
       const body = typeof data.body === "string" ? data.body : "";
       say([title, body].filter(Boolean).join(" · "));
+      void api.getNotifications().then((res) => setNotifications(res.notifications)).catch(() => {});
+    }
+    if ("serviceWorker" in navigator) {
+      void navigator.serviceWorker
+        .register("/sw.js", { updateViaCache: "none" })
+        .catch((error: unknown) => console.error("Service worker registration failed.", error));
     }
     navigator.serviceWorker.addEventListener("message", onServiceWorkerMessage);
     return () =>
@@ -1124,8 +1504,40 @@ export function App() {
     setPublicPage(page);
   }
 
+  useEffect(() => {
+    if (!desktopSearchFocused) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!desktopSearchRef.current?.contains(event.target as Node)) {
+        setDesktopSearchFocused(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  }, [desktopSearchFocused]);
+
+  useEffect(() => {
+    if (!mobileSearchOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setMobileSearchOpen(false);
+        mobileSearchBtnRef.current?.focus();
+      }
+    };
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const onWide = () => {
+      if (mq.matches) setMobileSearchOpen(false);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    mq.addEventListener("change", onWide);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      mq.removeEventListener("change", onWide);
+    };
+  }, [mobileSearchOpen]);
+
   function go(tab: AppTab) {
     setTrayOpen(false);
+    setMobileSearchOpen(false);
     setActiveTab(tab);
     const params = new URLSearchParams(window.location.search);
     params.set("tab", tab);
@@ -1217,6 +1629,14 @@ export function App() {
     setTasks(tasksRes.tasks);
     setProgress(progressRes);
 
+    if (me?.is_system_admin === 1 && adminTaskContext) {
+      const dashboard = await api.getAdminDashboard(adminTaskContext.workspaceId);
+      setAdminDashboardData(dashboard);
+      setAdminDashboardAllData((current) =>
+        current ? { ...current, workspaces: dashboard.workspaces } : current
+      );
+    }
+
     if (payload.status === "done" && me) {
       const nextMyTasks = tasksRes.tasks.filter((t) => t.assignee_ids.includes(me.id));
       const nextMyDone = nextMyTasks.filter((t) => t.status === "done").length;
@@ -1242,6 +1662,13 @@ export function App() {
     if (!window.confirm(t("Delete this task?"))) return;
     await api.deleteTask(id);
     await loadWorkspace();
+    if (me?.is_system_admin === 1 && adminTaskContext) {
+      const dashboard = await api.getAdminDashboard(adminTaskContext.workspaceId);
+      setAdminDashboardData(dashboard);
+      setAdminDashboardAllData((current) =>
+        current ? { ...current, workspaces: dashboard.workspaces } : current
+      );
+    }
     say(t("Task deleted"));
   }
 
@@ -1344,8 +1771,22 @@ export function App() {
   const dark = theme === "dark";
 
   const alertCount = useMemo(
-    () => alertTasks.filter((task) => task.is_overdue || task.is_stale).length,
-    [alertTasks]
+    () =>
+      notifications.filter((n) => n.is_read === 0).length +
+      alertTasks.filter((task) => task.is_overdue || task.is_stale).length,
+    [notifications, alertTasks]
+  );
+
+  const searchSuggestions = useMemo(
+    () =>
+      buildSearchSuggestions(
+        query,
+        adminDashboardData?.tasks ?? tasks,
+        adminDashboardData?.projects ?? projects,
+        adminDashboardData?.members ?? members,
+        t
+      ),
+    [query, adminDashboardData, tasks, projects, members, t]
   );
 
   if (
@@ -1357,10 +1798,10 @@ export function App() {
   }
 
   if (authError || !me || !progress) {
-    if (needsSetup) {
+    if (needsSetup && publicPage !== "login") {
       return (
         <SetupPage
-          onBack={() => navigatePublicPage("landing")}
+          onBack={() => navigatePublicPage("login")}
           onCreate={(payload) => api.setupWorkspace(payload)}
           onContinue={() => {
             setLoading(true);
@@ -1389,6 +1830,34 @@ export function App() {
       />
     );
   }
+
+  function handleSelectSuggestion(item: SearchSuggestion) {
+    setMobileSearchOpen(false);
+    setDesktopSearchFocused(false);
+    if (item.kind === "task") {
+      setQuery(item.task.title);
+      openAlertTask(item.task);
+      return;
+    }
+    if (item.kind === "project") {
+      setQuery(item.project.name);
+      go("projects");
+      return;
+    }
+    setQuery(item.member.name);
+    go("team");
+  }
+
+  const searchPlaceholder =
+    activeTab === "my-tasks"
+      ? t("Search tasks")
+      : activeTab === "calendar"
+        ? t("Search deadlines")
+        : activeTab === "vault"
+          ? t("Filter vault links")
+          : activeTab === "team"
+            ? t("Search teammates")
+            : t("Search projects & people");
 
   const openCount = progress.summary.open_tasks;
   const overdueCount = progress.summary.overdue_tasks;
@@ -1429,9 +1898,15 @@ export function App() {
               </button>
 
               <form
+                ref={desktopSearchRef}
                 role="search"
-                className="relative min-w-0 flex-1 sm:max-w-[380px]"
-                onSubmit={(e) => e.preventDefault()}
+                className="relative hidden min-w-0 flex-1 lg:block"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (searchSuggestions[0]) {
+                    handleSelectSuggestion(searchSuggestions[0]);
+                  }
+                }}
               >
                 <label htmlFor="sks-global-search" className="sr-only">
                   {t("Search projects, tasks, people, and vault links")}
@@ -1445,26 +1920,54 @@ export function App() {
                   type="search"
                   autoComplete="off"
                   value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape") setQuery("");
+                  onFocus={() => setDesktopSearchFocused(true)}
+                  onChange={(e) => {
+                    setQuery(e.target.value);
+                    setDesktopSearchFocused(true);
                   }}
-                  placeholder={
-                    activeTab === "my-tasks"
-                      ? t("Search tasks")
-                      : activeTab === "calendar"
-                        ? t("Search deadlines")
-                        : activeTab === "vault"
-                          ? t("Filter vault links")
-                          : activeTab === "team"
-                            ? t("Search teammates")
-                            : t("Search projects & people")
-                  }
-                  className="h-11 w-full rounded-full border-0 bg-card pl-11 pr-4 text-[14.5px] text-foreground outline-none placeholder:text-[var(--fy-faint)] focus-visible:shadow-[0_0_0_3px_var(--muted),0_0_0_5px_var(--fy-600)] sm:h-12 sm:pl-12 [&::-webkit-search-cancel-button]:hidden"
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      if (desktopSearchFocused && searchSuggestions.length > 0) {
+                        setDesktopSearchFocused(false);
+                      } else {
+                        setQuery("");
+                      }
+                    }
+                  }}
+                  placeholder={searchPlaceholder}
+                  className="h-11 w-full rounded-full border-0 bg-card pl-11 pr-4 text-[14.5px] text-foreground outline-none placeholder:text-[var(--fy-faint)] focus-visible:shadow-[0_0_0_3px_var(--muted),0_0_0_5px_var(--ring)] sm:h-12 sm:pl-12 [&::-webkit-search-cancel-button]:hidden"
                 />
+                <AnimatePresence>
+                  {desktopSearchFocused && query.trim().length > 0 && searchSuggestions.length > 0 ? (
+                    <motion.div
+                      initial={{ opacity: 0, y: -6, scale: 0.98 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: -4, scale: 0.98, transition: { duration: 0.12 } }}
+                      transition={{ duration: 0.16, ease: E_OUT }}
+                      className="absolute left-0 right-0 top-[calc(100%+8px)] z-50 rounded-[20px] bg-card p-2 shadow-[var(--fy-pop)]"
+                    >
+                      <SearchSuggestionsList
+                        suggestions={searchSuggestions}
+                        onSelect={handleSelectSuggestion}
+                      />
+                    </motion.div>
+                  ) : null}
+                </AnimatePresence>
               </form>
 
               <div className="ml-auto flex items-center gap-1.5 sm:gap-2.5">
+                <motion.button
+                  ref={mobileSearchBtnRef}
+                  type="button"
+                  whileHover={{ y: -2 }}
+                  onClick={() => setMobileSearchOpen((o) => !o)}
+                  aria-label={t("Search")}
+                  aria-haspopup="dialog"
+                  aria-expanded={mobileSearchOpen}
+                  className="fy-focus grid h-11 w-11 cursor-pointer place-items-center rounded-full bg-card sm:h-12 sm:w-12 lg:hidden"
+                >
+                  <Search className="h-5 w-5" strokeWidth={1.8} />
+                </motion.button>
                 {authMode === "dev" && devMembers.length > 0 && (
                   <div className="hidden items-center gap-1.5 rounded-full bg-card px-2 py-1 shadow-[inset_0_0_0_1px_var(--border)] xl:flex">
                     <span className="pl-1.5 text-[11px] font-semibold text-[var(--fy-amber)]">
@@ -1538,10 +2041,66 @@ export function App() {
                   <AnimatePresence>
                     {trayOpen ? (
                       <AlertTray
+                        me={me}
+                        notifications={notifications}
                         tasks={alertTasks}
                         bellRef={bellRef}
                         onGo={go}
                         onOpenTask={openAlertTask}
+                        onMarkRead={async (id) => {
+                          await api.markNotificationRead(id);
+                          setNotifications((prev) =>
+                            prev.map((item) => (item.id === id ? { ...item, is_read: 1 } : item))
+                          );
+                        }}
+                        onClearNotifications={async () => {
+                          try {
+                            const result = await api.clearNotifications();
+                            setNotifications([]);
+                            if ("serviceWorker" in navigator) {
+                              void navigator.serviceWorker.ready.then((registration) => {
+                                registration.active?.postMessage({ type: "clear-notifications" });
+                              }).catch((error: unknown) => {
+                                console.error("Could not clear local notifications.", error);
+                              });
+                            }
+                            say(
+                              result.push_errors.length
+                                ? t("Notifications cleared, but some devices may still show them.")
+                                : t("Notifications cleared.")
+                            );
+                          } catch (error) {
+                            console.error("Could not clear notifications.", error);
+                            say(error instanceof Error ? error.message : t("Could not clear notifications."));
+                          }
+                        }}
+                        onReplyHelp={async (requestId, notificationId, message) => {
+                          await api.replyToHelpRequest(requestId, message);
+                          await api.markNotificationRead(notificationId);
+                          const res = await api.getNotifications();
+                          setNotifications(res.notifications);
+                          say(t("Reply sent."));
+                        }}
+                        onResolveHelp={async (requestId, notificationId) => {
+                          await api.resolveHelpRequest(requestId);
+                          setNotifications((prev) =>
+                            prev.filter(
+                              (item) =>
+                                item.id !== notificationId && item.help_request_id !== requestId
+                            )
+                          );
+                          say(t("Help request resolved."));
+                        }}
+                        onApproveTask={async (taskId, notificationId) => {
+                          await api.reviewTask(taskId, "approve");
+                          await api.markNotificationRead(notificationId);
+                          await loadWorkspace();
+                          say(t("Task approved and added to Vault."));
+                        }}
+                        onMarkTaskDone={async (task) => {
+                          await handleUpdateTask(task, { status: "done" });
+                          say(t("Task marked done."));
+                        }}
                         teamTarget={me.is_system_admin === 1 ? "workspaces" : "team"}
                         onClose={() => setTrayOpen(false)}
                       />
@@ -1653,7 +2212,6 @@ export function App() {
                       projects={taskContextData?.projects ?? projects}
                       members={taskContextData?.members ?? members}
                       focusTaskId={isAdminTaskContext ? adminTaskContext?.taskId : undefined}
-                      readOnly={isAdminTaskContext}
                       workspaceLabel={isAdminTaskContext ? taskContextWorkspaceName : undefined}
                       onUpdateTask={handleUpdateTask}
                       onDeleteTask={handleDeleteTask}
@@ -1781,6 +2339,111 @@ export function App() {
             ) : null}
           </AnimatePresence>
         </div>
+
+        <AnimatePresence>
+          {mobileSearchOpen ? (
+            <div className="lg:hidden">
+              <motion.button
+                key="search-scrim"
+                type="button"
+                tabIndex={-1}
+                aria-label={t("Close search")}
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                onClick={() => {
+                  setMobileSearchOpen(false);
+                  mobileSearchBtnRef.current?.focus();
+                }}
+                className="fixed inset-0 z-[39] cursor-default bg-black/40 backdrop-blur-[2px]"
+              />
+              <motion.div
+                key="search-sheet"
+                role="dialog"
+                aria-modal="true"
+                aria-label={t("Search")}
+                initial={{ opacity: 0, y: -14, scale: 0.97 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: -10, scale: 0.98, transition: { duration: 0.14 } }}
+                transition={{ type: "spring", bounce: 0, duration: 0.35 }}
+                className="fixed inset-x-4 top-[76px] z-[41] mx-auto max-w-[360px] origin-top rounded-[22px] bg-card p-3.5 shadow-[var(--fy-pop)]"
+              >
+                <div className="flex items-center justify-between px-1.5 pb-1 pt-0.5">
+                  <p className="text-[15px] font-semibold">{t("Search")}</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileSearchOpen(false);
+                      mobileSearchBtnRef.current?.focus();
+                    }}
+                    aria-label={t("Close search")}
+                    className="fy-focus grid h-9 w-9 cursor-pointer place-items-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground"
+                  >
+                    <X className="h-[18px] w-[18px]" />
+                  </button>
+                </div>
+                <form
+                  role="search"
+                  className="relative mt-2"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (searchSuggestions[0]) {
+                      handleSelectSuggestion(searchSuggestions[0]);
+                    } else {
+                      setMobileSearchOpen(false);
+                    }
+                  }}
+                >
+                  <label htmlFor="sks-mobile-search" className="sr-only">
+                    {t("Search projects, tasks, people, and vault links")}
+                  </label>
+                  <Search
+                    className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <input
+                    id="sks-mobile-search"
+                    type="search"
+                    autoFocus
+                    autoComplete="off"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder={searchPlaceholder}
+                    className="h-11 w-full rounded-[14px] border border-border bg-muted pl-10 pr-9 text-sm text-foreground outline-none placeholder:text-[var(--fy-faint)] focus-visible:shadow-[0_0_0_2px_var(--ring)] [&::-webkit-search-cancel-button]:hidden"
+                  />
+                  {query && (
+                    <button
+                      type="button"
+                      onClick={() => setQuery("")}
+                      aria-label={t("Clear search")}
+                      className="absolute right-2.5 top-1/2 grid h-6 w-6 -translate-y-1/2 cursor-pointer place-items-center rounded-full text-muted-foreground hover:bg-card hover:text-foreground"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </form>
+                {query.trim().length > 0 ? (
+                  <div className="mt-2.5 max-h-[45dvh] overflow-y-auto overscroll-contain">
+                    {searchSuggestions.length > 0 ? (
+                      <SearchSuggestionsList
+                        suggestions={searchSuggestions}
+                        onSelect={handleSelectSuggestion}
+                      />
+                    ) : (
+                      <p className="px-2 py-2 text-xs text-muted-foreground">
+                        {t("No matching tasks, projects, or teammates.")}
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <p className="mt-2.5 px-1 text-xs text-muted-foreground">
+                    {t("Results filter the current view automatically as you type.")}
+                  </p>
+                )}
+              </motion.div>
+            </div>
+          ) : null}
+        </AnimatePresence>
 
         <CelebrationOverlay
           message={celebrationMsg}

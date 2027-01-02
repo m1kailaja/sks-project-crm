@@ -160,10 +160,14 @@ export function VaultPage({
     q = effectiveQuery,
     pid = projectFilter,
     matkul = matkulFilter,
-    groupId = workspaceFilter
+    groupId = workspaceFilter,
+    options?: { silent?: boolean }
   ) {
-    setLoading(true);
-    setError(null);
+    const silent = options?.silent ?? false;
+    if (!silent) {
+      setLoading(true);
+      setError(null);
+    }
     try {
       const res = await api.getFiles({
         q,
@@ -173,9 +177,13 @@ export function VaultPage({
       });
       setFiles(res.files);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("Failed to load vault files."));
+      if (!silent) {
+        setError(err instanceof Error ? err.message : t("Failed to load vault files."));
+      }
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   }
 
@@ -184,6 +192,24 @@ export function VaultPage({
       void loadFiles(effectiveQuery, projectFilter, matkulFilter);
     }, 150);
     return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectiveQuery, projectFilter, matkulFilter, workspaceFilter]);
+
+  useEffect(() => {
+    const refreshSilently = () => {
+      if (document.visibilityState === "hidden") return;
+      void loadFiles(effectiveQuery, projectFilter, matkulFilter, workspaceFilter, {
+        silent: true,
+      });
+    };
+    const interval = window.setInterval(refreshSilently, 5000);
+    window.addEventListener("focus", refreshSilently);
+    document.addEventListener("visibilitychange", refreshSilently);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", refreshSilently);
+      document.removeEventListener("visibilitychange", refreshSilently);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [effectiveQuery, projectFilter, matkulFilter, workspaceFilter]);
 

@@ -76,37 +76,38 @@
 
 .fy-dark,
 .dark {
-  --background: #0a0e0b;
-  --foreground: #e7eee9;
-  --card: #172019;
-  --card-foreground: #e7eee9;
-  --popover: #172019;
-  --popover-foreground: #e7eee9;
+  --background: #121214;
+  --foreground: #f4f4f5;
+  --card: #1e1e22;
+  --card-foreground: #f4f4f5;
+  --popover: #1e1e22;
+  --popover-foreground: #f4f4f5;
   --primary: var(--fy-700);
   --primary-foreground: #f2f8f4;
-  --secondary: #111712;
-  --secondary-foreground: #e7eee9;
-  --muted: #111712;
-  --muted-foreground: #9ba69f;
-  --accent: color-mix(in oklab, var(--fy-a) 24%, #172019);
-  --accent-foreground: var(--fy-400);
+  --secondary: #17171a;
+  --secondary-foreground: #f4f4f5;
+  --muted: #17171a;
+  --muted-foreground: #a1a1aa;
+  --accent: #27272c;
+  --accent-foreground: #f4f4f5;
   --destructive: #d64545;
   --destructive-foreground: #ffffff;
-  --border: #243029;
-  --input: #2a3830;
-  --fy-faint: #8d9891;
-  --fy-hatch: #5f6d65;
+  --border: #2c2c31;
+  --input: #323238;
+  --ring: #71717a;
+  --fy-faint: #8e8e93;
+  --fy-hatch: #52525b;
   --fy-text: var(--fy-400);
   --fy-mark: var(--fy-400);
-  --fy-strong: color-mix(in oklab, var(--fy-400) 38%, #eef4f0);
-  --fy-line: color-mix(in oklab, var(--fy-400) 60%, transparent);
-  --fy-soft: color-mix(in oklab, var(--fy-a) 24%, #172019);
-  --fy-mark-bg: color-mix(in oklab, var(--fy-a) 45%, transparent);
+  --fy-strong: #f4f4f5;
+  --fy-line: #3f3f46;
+  --fy-soft: #27272c;
+  --fy-mark-bg: #27272c;
   --fy-amber: #f0b45a;
   --fy-amber-bg: rgb(240 180 90 / 0.12);
   --fy-rose: #f39191;
   --fy-rose-bg: rgb(243 145 145 / 0.12);
-  --fy-shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 14px 30px -16px rgb(0 0 0 / 0.7);
+  --fy-shadow: 0 1px 2px rgb(0 0 0 / 0.35), 0 14px 30px -16px rgb(0 0 0 / 0.7);
   --fy-pop: 0 0 0 1px var(--border), 0 24px 60px -20px rgb(0 0 0 / 0.8);
   color-scheme: dark;
 }
@@ -135,11 +136,11 @@
 /* Fernly visual utilities */
 .fy-focus:focus-visible {
   outline: none;
-  box-shadow: 0 0 0 3px var(--card), 0 0 0 5px var(--fy-600);
+  box-shadow: 0 0 0 3px var(--card), 0 0 0 5px var(--ring);
 }
 .fy-focus-in:focus-visible {
   outline: none;
-  box-shadow: inset 0 0 0 2px var(--fy-600);
+  box-shadow: inset 0 0 0 2px var(--ring);
 }
 .fy-scroll {
   scrollbar-width: thin;

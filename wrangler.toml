@@ -1,7 +1,7 @@
 name = "team-dashboard-vault"
 main = "worker/index.ts"
 compatibility_date = "2025-05-20"
-compatibility_flags = ["nodejs_compat"]
+compatibility_flags = ["nodejs_compat", "fetch_redirect_error"]
 
 [assets]
 directory = "./dist"

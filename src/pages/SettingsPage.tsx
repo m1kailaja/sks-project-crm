@@ -255,7 +255,7 @@ export function SettingsPage({
                   {languageError ? <p role="alert" className="text-sm text-[var(--fy-rose)]">{languageError}</p> : null}
                 </div>
               ) : tab === "notifications" ? (
-                <NotificationSettings />
+                <NotificationSettings me={me} />
               ) : (
                 <div className="space-y-6">
                   <div className="flex items-center gap-4">

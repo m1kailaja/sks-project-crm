@@ -186,3 +186,27 @@ export interface VaultFile {
   project_semester: string | null;
   uploaded_by_name: string | null;
 }
+
+export interface NotificationItem {
+  id: number;
+  workspace_id: number;
+  recipient_id: number;
+  actor_id: number | null;
+  actor_name: string | null;
+  kind:
+    | "help_request"
+    | "help_reply"
+    | "task_review"
+    | "task_approved"
+    | "task_rejected"
+    | "task_assigned";
+  title: string;
+  body: string;
+  help_request_id: number | null;
+  help_request_status: "open" | "resolved" | null;
+  task_id: number | null;
+  task_status: TaskStatus | null;
+  task_review_status: "pending" | "approved" | "rejected" | null;
+  is_read: number;
+  created_at: string;
+}

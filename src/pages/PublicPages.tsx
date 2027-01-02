@@ -8,7 +8,6 @@ import {
   ChevronRight,
   Eye,
   EyeOff,
-  FolderKanban,
   LockKeyhole,
   Sparkles,
   ShieldCheck,
@@ -40,9 +39,12 @@ function PublicLanguageToggle() {
 function Brand({ inverse = false }: { inverse?: boolean }) {
   return (
     <span className="inline-flex items-center gap-2.5">
-      <span className="flex size-9 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-sm shadow-emerald-200">
-        <FolderKanban className="size-[18px]" />
-      </span>
+      <img
+        src="/icons/sks-logo.webp"
+        alt=""
+        aria-hidden="true"
+        className="size-9 rounded-xl bg-[#fefcf8] object-cover p-0.5 shadow-sm ring-1 ring-black/10"
+      />
       <span className={`text-[15px] font-semibold tracking-tight ${inverse ? "text-white" : "text-slate-950"}`}>
         SKS Project
       </span>

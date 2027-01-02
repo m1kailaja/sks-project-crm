@@ -32,6 +32,7 @@ import {
   helpRequestMessageSchema,
   languagePreferenceSchema,
   parsePositiveIntId,
+  pushEndpointSchema,
   pushSubscriptionSchema,
   taskReviewSchema,
   usernameSchema,
@@ -343,7 +344,7 @@ function taskProofVaultUpsert(
             t.proof_url, NULL, t.id
      FROM tasks t
      INNER JOIN projects p ON p.id = t.project_id
-     WHERE t.id = ? AND p.workspace_id = ? AND t.proof_url IS NOT NULL ${requestGate}
+     WHERE t.id = ? AND p.workspace_id = ? ${requestGate}
      ON CONFLICT(task_id) DO UPDATE SET
        workspace_id = excluded.workspace_id,
        project_id = excluded.project_id,
@@ -368,6 +369,13 @@ interface PushNotice {
   body: string;
   url: string;
   tag?: string;
+  clear?: boolean;
+  ttl?: number;
+}
+
+interface PushDeliveryResult {
+  delivered: boolean;
+  errors: string[];
 }
 
 function getVapidKeys(env: Env): VapidKeys | null {
@@ -385,15 +393,21 @@ async function sendPushToMember(
   env: Env,
   memberId: number,
   notice: PushNotice
-): Promise<boolean> {
+): Promise<PushDeliveryResult> {
   const vapid = getVapidKeys(env);
-  if (!vapid) return false;
+  if (!vapid) {
+    return { delivered: false, errors: ["VAPID credentials are missing or incomplete."] };
+  }
 
   const subscriptions = await env.DB.prepare(
     "SELECT id, endpoint, p256dh, auth FROM push_subscriptions WHERE member_id = ?"
   ).bind(memberId).all<StoredPushSubscription>();
+  if (subscriptions.results.length === 0) {
+    return { delivered: false, errors: ["No push subscription is registered for this user."] };
+  }
+
   let delivered = false;
-  let failed = false;
+  const errors: string[] = [];
 
   for (const stored of subscriptions.results) {
     try {
@@ -404,26 +418,46 @@ async function sendPushToMember(
       };
       const payload = await buildPushPayload({
         data: JSON.stringify(notice),
-        options: { ttl: 60 * 60 },
+        options: { ttl: notice.ttl ?? 60 * 60 },
       }, subscription, vapid);
       const response = await fetch(subscription.endpoint, { ...payload, redirect: "error" });
       if (response.status === 404 || response.status === 410) {
         await env.DB.prepare("DELETE FROM push_subscriptions WHERE id = ?").bind(stored.id).run();
+        errors.push(`Push service returned HTTP ${response.status}; expired subscription removed.`);
         continue;
       }
       if (!response.ok) {
-        failed = true;
-        console.error("Push service rejected a notification", memberId, response.status);
+        const reason = `Push service returned HTTP ${response.status}.`;
+        errors.push(reason);
+        console.error("Push service rejected a notification", memberId, reason);
         continue;
       }
       delivered = true;
-    } catch {
-      failed = true;
-      console.error("A push subscription could not be reached", memberId);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      const reason = detail ? `Push delivery request failed: ${detail}` : "Push delivery request failed.";
+      errors.push(reason);
+      console.error("A push subscription could not be reached", memberId, reason);
     }
   }
-  if (!delivered && failed) throw new Error("Push delivery failed for all subscriptions.");
-  return delivered;
+  return { delivered, errors };
+}
+
+function sendNotificationPush(
+  env: Env,
+  memberId: number,
+  notice: PushNotice
+): Promise<void> {
+  return sendPushToMember(env, memberId, notice).then(
+    () => undefined,
+    (error: unknown) => {
+      console.error(
+        "Notification push could not be sent",
+        memberId,
+        error instanceof Error ? error.message : "Unexpected push error"
+      );
+    }
+  );
 }
 
 function localizedReviewNotice(
@@ -487,6 +521,81 @@ async function sendReviewNotice(
   }
 }
 
+async function createNotification(
+  DB: D1Database,
+  params: {
+    workspaceId: number;
+    recipientId: number;
+    actorId: number | null;
+    kind: "help_request" | "help_reply" | "task_review" | "task_approved" | "task_rejected" | "task_assigned";
+    title: string;
+    body: string;
+    helpRequestId?: number | null;
+    taskId?: number | null;
+  }
+) {
+  await DB.prepare(
+    `INSERT INTO notifications (
+       workspace_id, recipient_id, actor_id, kind, title, body, help_request_id, task_id, created_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  )
+    .bind(
+      params.workspaceId,
+      params.recipientId,
+      params.actorId,
+      params.kind,
+      params.title,
+      params.body,
+      params.helpRequestId ?? null,
+      params.taskId ?? null,
+      new Date().toISOString()
+    )
+    .run();
+}
+
+async function notifyWorkspacePMs(
+  env: Env,
+  params: {
+    workspaceId: number;
+    actorId: number;
+    kind: "task_review";
+    title: string;
+    body: string;
+    taskId: number;
+  }
+) {
+  const pms = await env.DB.prepare(
+    "SELECT id FROM members WHERE workspace_id = ? AND role = 'pm' AND is_active = 1 AND id != ?"
+  )
+    .bind(params.workspaceId, params.actorId)
+    .all<{ id: number }>();
+  const now = new Date().toISOString();
+  if (pms.results.length === 0) return;
+  await env.DB.batch(
+    pms.results.map((pm) =>
+      env.DB.prepare(
+        `INSERT INTO notifications (
+           workspace_id, recipient_id, actor_id, kind, title, body, help_request_id, task_id, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)`
+      ).bind(
+        params.workspaceId,
+        pm.id,
+        params.actorId,
+        params.kind,
+        params.title,
+        params.body,
+        params.taskId,
+        now
+      )
+    )
+  );
+  await Promise.all(pms.results.map((pm) => sendNotificationPush(env, pm.id, {
+    title: params.title,
+    body: params.body,
+    url: `/?tab=my-tasks&task_id=${params.taskId}`,
+  })));
+}
+
 function jakartaDate(now: Date): string {
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: "Asia/Jakarta",
@@ -548,7 +657,7 @@ export async function sendDeadlineReminders(env: Env, now = new Date()): Promise
             body: `Tugas "${recipient.title}" jatuh tempo besok. Masih ada waktu untuk mengerjakannya.`,
             url: `/?tab=my-tasks&task_id=${recipient.task_id}`,
           };
-      if (await sendPushToMember(env, recipient.member_id, notice)) {
+      if ((await sendPushToMember(env, recipient.member_id, notice)).delivered) {
         await env.DB.prepare(
           "INSERT OR IGNORE INTO notification_deliveries (task_id, member_id, kind, due_date, sent_at) VALUES (?, ?, 'deadline_h1', ?, ?)"
         ).bind(recipient.task_id, recipient.member_id, dueDate, now.toISOString()).run();
@@ -644,7 +753,7 @@ export async function sendClassAttendanceReminders(env: Env, now = new Date()): 
               url: `/?tab=calendar&date=${occurrenceDate}`,
               tag: `class-attendance:${schedule.id}:${occurrenceDate}`,
             };
-        if (await sendPushToMember(env, recipient.id, notice)) {
+        if ((await sendPushToMember(env, recipient.id, notice)).delivered) {
           await env.DB.prepare(
             "INSERT OR IGNORE INTO class_notification_deliveries (schedule_id, member_id, occurrence_date, sent_at) VALUES (?, ?, ?, ?)"
           ).bind(schedule.id, recipient.id, occurrenceDate, now.toISOString()).run();
@@ -1409,13 +1518,22 @@ api.patch("/preferences/language", async (c) => {
 
 api.get("/notifications/push-settings", async (c) => {
   const member = c.get("member");
-  const subscription = await c.env.DB.prepare(
-    "SELECT 1 AS subscribed FROM push_subscriptions WHERE member_id = ? LIMIT 1"
-  ).bind(member.id).first<{ subscribed: number }>();
+  const endpoint = c.req.query("endpoint");
+  let deviceSubscribed = false;
+  if (endpoint) {
+    const parsed = pushEndpointSchema.safeParse(endpoint);
+    if (!parsed.success) {
+      return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid push endpoint." }, 400);
+    }
+    const subscription = await c.env.DB.prepare(
+      "SELECT 1 AS subscribed FROM push_subscriptions WHERE member_id = ? AND endpoint = ?"
+    ).bind(member.id, parsed.data).first<{ subscribed: number }>();
+    deviceSubscribed = Boolean(subscription);
+  }
   return c.json({
     configured: Boolean(getVapidKeys(c.env)),
     public_key: c.env.VAPID_PUBLIC_KEY ?? null,
-    subscribed: Boolean(subscription),
+    device_subscribed: deviceSubscribed,
   });
 });
 
@@ -1445,16 +1563,185 @@ api.post("/notifications/push-subscription", async (c) => {
 
 api.delete("/notifications/push-subscription", async (c) => {
   const parsed = z.object({
-    endpoint: z.string().url().max(2048).refine((value) => new URL(value).protocol === "https:"),
+    endpoint: pushEndpointSchema,
   }).safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) {
     return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid push endpoint." }, 400);
   }
   const member = c.get("member");
-  await c.env.DB.prepare(
+  const existing = await c.env.DB.prepare(
+    "SELECT member_id FROM push_subscriptions WHERE endpoint = ?"
+  ).bind(parsed.data.endpoint).first<{ member_id: number }>();
+  if (existing && existing.member_id !== member.id) {
+    return c.json({ error: "This push subscription belongs to another member." }, 409);
+  }
+  const result = await c.env.DB.prepare(
     "DELETE FROM push_subscriptions WHERE endpoint = ? AND member_id = ?"
   ).bind(parsed.data.endpoint, member.id).run();
-  return c.json({ unsubscribed: true });
+  return c.json({ unsubscribed: result.meta.changes > 0 });
+});
+
+api.post("/notifications/test", requirePM, async (c) => {
+  const member = c.get("member");
+  const parsed = z.object({
+    scope: z.enum(["self", "workspace", "all"]).default("self"),
+    title: z.string().trim().min(1).max(120).optional(),
+    body: z.string().trim().min(1).max(300).optional(),
+  }).safeParse(await c.req.json().catch(() => ({})));
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message ?? "Invalid test notification payload." }, 400);
+  }
+
+  const { scope } = parsed.data;
+  if (scope === "all" && member.is_system_admin !== 1) {
+    return c.json({ error: "Only the system admin can broadcast test notifications to all users." }, 403);
+  }
+
+  const recipientsRes = scope === "self"
+    ? await c.env.DB.prepare(
+        "SELECT id, workspace_id FROM members WHERE id = ? AND is_active = 1"
+      ).bind(member.id).all<{ id: number; workspace_id: number }>()
+    : scope === "workspace"
+      ? await c.env.DB.prepare(
+          "SELECT id, workspace_id FROM members WHERE workspace_id = ? AND is_active = 1"
+        ).bind(member.workspace_id).all<{ id: number; workspace_id: number }>()
+      : await c.env.DB.prepare(
+          `SELECT m.id, m.workspace_id
+           FROM members m
+           INNER JOIN workspaces w ON w.id = m.workspace_id
+           WHERE m.is_active = 1 AND w.archived_at IS NULL`
+        ).all<{ id: number; workspace_id: number }>();
+
+  const recipients = recipientsRes.results;
+  const title = parsed.data.title || "Test Notification";
+  const body = parsed.data.body || `Sent by ${member.name} to verify alerts and mobile push.`;
+  const pushConfigured = Boolean(getVapidKeys(c.env));
+  let inAppSent = 0;
+  let pushDelivered = 0;
+  let pushFailed = 0;
+  const pushErrors = new Set<string>();
+
+  for (const recipient of recipients) {
+    await createNotification(c.env.DB, {
+      workspaceId: recipient.workspace_id,
+      recipientId: recipient.id,
+      actorId: member.id,
+      kind: "task_assigned",
+      title,
+      body,
+      taskId: null,
+    });
+    inAppSent += 1;
+
+    if (pushConfigured) {
+      try {
+        const result = await sendPushToMember(c.env, recipient.id, {
+          title,
+          body,
+          url: "/?tab=overview",
+          tag: `test-${Date.now()}`,
+        });
+        if (result.delivered) {
+          pushDelivered += 1;
+        } else {
+          pushFailed += 1;
+        }
+        result.errors.forEach((error) => pushErrors.add(error));
+      } catch (error) {
+        pushFailed += 1;
+        const reason = error instanceof Error ? error.message : String(error);
+        pushErrors.add(reason || "Unexpected push delivery error.");
+        console.error("Test push delivery failed", recipient.id, reason);
+      }
+    } else {
+      pushErrors.add("VAPID credentials are missing or incomplete.");
+    }
+  }
+
+  return c.json({
+    total_recipients: recipients.length,
+    in_app_sent: inAppSent,
+    push_configured: pushConfigured,
+    push_delivered: pushDelivered,
+    push_failed: pushFailed,
+    push_errors: [...pushErrors],
+  });
+});
+
+api.get("/notifications", async (c) => {
+  const member = c.get("member");
+  const rows = await c.env.DB.prepare(
+    `SELECT n.id, n.workspace_id, n.recipient_id, n.actor_id, n.kind, n.title, n.body,
+            n.help_request_id, n.task_id, n.is_read, n.created_at,
+            actor.name AS actor_name,
+            t.status AS task_status, t.review_status AS task_review_status,
+            h.status AS help_request_status
+     FROM notifications n
+     LEFT JOIN members actor ON actor.id = n.actor_id
+     LEFT JOIN tasks t ON t.id = n.task_id
+     LEFT JOIN help_requests h ON h.id = n.help_request_id
+     WHERE n.recipient_id = ? AND n.workspace_id = ?
+     ORDER BY n.is_read ASC, n.id DESC
+     LIMIT 30`
+  )
+    .bind(member.id, member.workspace_id)
+    .all();
+  const unreadCount = rows.results.filter((row) => Number(row.is_read) === 0).length;
+  return c.json({ notifications: rows.results, unreadCount });
+});
+
+api.patch("/notifications/:id/read", async (c) => {
+  const id = parsePositiveIntId(c.req.param("id"));
+  if (!id) return c.json({ error: "Invalid notification id." }, 400);
+  const member = c.get("member");
+  const result = await c.env.DB.prepare(
+    "UPDATE notifications SET is_read = 1 WHERE id = ? AND recipient_id = ? AND workspace_id = ?"
+  )
+    .bind(id, member.id, member.workspace_id)
+    .run();
+  if (!result.meta.changes) return c.json({ error: "Notification not found." }, 404);
+  return c.json({ read: true });
+});
+
+api.post("/notifications/read-all", async (c) => {
+  const member = c.get("member");
+  await c.env.DB.prepare(
+    "UPDATE notifications SET is_read = 1 WHERE recipient_id = ? AND workspace_id = ? AND is_read = 0"
+  )
+    .bind(member.id, member.workspace_id)
+    .run();
+  return c.json({ readAll: true });
+});
+
+api.delete("/notifications", async (c) => {
+  const member = c.get("member");
+  const deleted = await c.env.DB.prepare(
+    "DELETE FROM notifications WHERE recipient_id = ? AND workspace_id = ?"
+  ).bind(member.id, member.workspace_id).run();
+
+  let pushResult: PushDeliveryResult;
+  try {
+    pushResult = await sendPushToMember(c.env, member.id, {
+      title: "",
+      body: "",
+      url: "/",
+      clear: true,
+      ttl: 60 * 60 * 24,
+    });
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    console.error("Could not broadcast notification clear", member.id, reason);
+    pushResult = {
+      delivered: false,
+      errors: [reason || "Could not broadcast notification clear."],
+    };
+  }
+
+  return c.json({
+    deleted: deleted.meta.changes,
+    push_cleared: pushResult.delivered,
+    push_errors: pushResult.errors,
+  });
 });
 
 api.get("/class-schedules", async (c) => {
@@ -1814,6 +2101,29 @@ api.post("/help-requests", async (c) => {
       .run();
     throw error;
   }
+
+  const preview =
+    parsed.data.message.length > 120
+      ? `${parsed.data.message.slice(0, 117)}...`
+      : parsed.data.message;
+  await createNotification(c.env.DB, {
+    workspaceId: member.workspace_id,
+    recipientId: parsed.data.recipient_id,
+    actorId: member.id,
+    kind: "help_request",
+    title: `${member.name} asked for help`,
+    body: preview,
+    helpRequestId: requestId,
+    taskId: parsed.data.task_id,
+  });
+  const pushNotice = sendNotificationPush(c.env, parsed.data.recipient_id, {
+    title: `${member.name} asked for help`,
+    body: preview,
+    url: "/?tab=help",
+    tag: `help-${requestId}`,
+  });
+  await retainNotificationExecution(c, pushNotice);
+
   return c.json({ created: true, id: requestId }, 201);
 });
 
@@ -1824,11 +2134,11 @@ api.post("/help-requests/:id/messages", async (c) => {
   const parsed = helpRequestMessageSchema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) return c.json({ error: "Message must not be empty." }, 400);
   const request = await c.env.DB.prepare(
-    `SELECT id FROM help_requests
+    `SELECT id, requester_id, recipient_id, task_id FROM help_requests
      WHERE id = ? AND workspace_id = ? AND (requester_id = ? OR recipient_id = ?)`
   )
     .bind(id, member.workspace_id, member.id, member.id)
-    .first<{ id: number }>();
+    .first<{ id: number; requester_id: number; recipient_id: number; task_id: number | null }>();
   if (!request) return c.json({ error: "Help request not found." }, 404);
 
   const now = new Date().toISOString();
@@ -1841,6 +2151,30 @@ api.post("/help-requests/:id/messages", async (c) => {
     ).bind(now, id, member.workspace_id),
   ]);
   if (!result[0]?.meta.changes) return c.json({ error: "Could not add reply." }, 500);
+
+  const otherRecipientId =
+    request.requester_id === member.id ? request.recipient_id : request.requester_id;
+  const preview =
+    parsed.data.message.length > 120
+      ? `${parsed.data.message.slice(0, 117)}...`
+      : parsed.data.message;
+  await createNotification(c.env.DB, {
+    workspaceId: member.workspace_id,
+    recipientId: otherRecipientId,
+    actorId: member.id,
+    kind: "help_reply",
+    title: `${member.name} replied to help request`,
+    body: preview,
+    helpRequestId: id,
+    taskId: request.task_id,
+  });
+  await retainNotificationExecution(c, sendNotificationPush(c.env, otherRecipientId, {
+    title: `${member.name} replied to help request`,
+    body: preview,
+    url: "/?tab=help",
+    tag: `help-${id}`,
+  }));
+
   return c.json({ sent: true }, 201);
 });
 
@@ -1852,14 +2186,23 @@ api.patch("/help-requests/:id", async (c) => {
     await c.req.json().catch(() => null)
   );
   if (!parsed.success) return c.json({ error: "Status must be resolved." }, 400);
-  const result = await c.env.DB.prepare(
-    `UPDATE help_requests SET status = 'resolved', updated_at = ?
+  const existing = await c.env.DB.prepare(
+    `SELECT id FROM help_requests
      WHERE id = ? AND workspace_id = ? AND (requester_id = ? OR recipient_id = ?)`
   )
-    .bind(new Date().toISOString(), id, member.workspace_id, member.id, member.id)
-    .run();
-  if (!result.meta.changes) return c.json({ error: "Help request not found." }, 404);
-  return c.json({ resolved: true });
+    .bind(id, member.workspace_id, member.id, member.id)
+    .first<{ id: number }>();
+  if (!existing) return c.json({ error: "Help request not found." }, 404);
+
+  await c.env.DB.batch([
+    c.env.DB.prepare("DELETE FROM notifications WHERE help_request_id = ?").bind(id),
+    c.env.DB.prepare("DELETE FROM help_request_messages WHERE request_id = ?").bind(id),
+    c.env.DB.prepare("DELETE FROM help_requests WHERE id = ? AND workspace_id = ?").bind(
+      id,
+      member.workspace_id
+    ),
+  ]);
+  return c.json({ resolved: true, deleted: true });
 });
 
 // GET /api/projects
@@ -2124,13 +2467,16 @@ api.post("/tasks", requirePM, async (c) => {
   } = parsed.data;
 
   const project = await c.env.DB.prepare(
-    "SELECT id FROM projects WHERE id = ? AND workspace_id = ?"
+    member.is_system_admin === 1
+      ? "SELECT id, workspace_id FROM projects WHERE id = ?"
+      : "SELECT id, workspace_id FROM projects WHERE id = ? AND workspace_id = ?"
   )
-    .bind(project_id, member.workspace_id)
-    .first<{ id: number }>();
+    .bind(...(member.is_system_admin === 1 ? [project_id] : [project_id, member.workspace_id]))
+    .first<{ id: number; workspace_id: number }>();
   if (!project) {
     return c.json({ error: "Project not found" }, 404);
   }
+  const targetWorkspaceId = project.workspace_id;
   if (!(await isValidProjectMatkul(c.env.DB, project_id, matkul))) {
     return c.json({ error: "Choose a course from this project." }, 400);
   }
@@ -2141,7 +2487,7 @@ api.post("/tasks", requirePM, async (c) => {
      WHERE ((workspace_id = ? AND is_active = 1) OR (is_system_admin = 1 AND is_active = 1))
        AND id IN (${assigneePlaceholders})`
   )
-    .bind(member.workspace_id, ...assignee_ids)
+    .bind(targetWorkspaceId, ...assignee_ids)
     .all<{ id: number }>();
   if (assignees.results.length !== assignee_ids.length) {
     return c.json({ error: "One or more assignees were not found in this workspace." }, 404);
@@ -2180,7 +2526,7 @@ api.post("/tasks", requirePM, async (c) => {
     .bind(taskId)
     .first<TaskRow>();
 
-  const assigneesByTask = await loadTaskAssignees(c.env.DB, member.workspace_id);
+  const assigneesByTask = await loadTaskAssignees(c.env.DB, targetWorkspaceId);
   return c.json({ task: created ? enrichTaskWithAssignees(created, assigneesByTask) : null }, 201);
 });
 
@@ -2193,18 +2539,19 @@ api.patch("/tasks/:id", async (c) => {
 
   const member = c.get("member");
   const existing = await c.env.DB.prepare(
-    `SELECT t.id, t.project_id, t.assignee_id, t.title, t.matkul, t.description, t.status, t.proof_url,
+    `SELECT t.id, t.project_id, p.workspace_id, t.assignee_id, t.title, t.matkul, t.description, t.status, t.proof_url,
             t.review_status, t.review_requested_at, t.reviewed_by, t.reviewed_at, t.review_comment,
             t.due_date, t.updated_at
      FROM tasks t INNER JOIN projects p ON p.id = t.project_id
-     WHERE t.id = ? AND p.workspace_id = ?`
+     WHERE t.id = ?${member.is_system_admin === 1 ? "" : " AND p.workspace_id = ?"}`
   )
-    .bind(id, member.workspace_id)
-    .first<TaskRow>();
+    .bind(...(member.is_system_admin === 1 ? [id] : [id, member.workspace_id]))
+    .first<TaskRow & { workspace_id: number }>();
 
   if (!existing) {
     return c.json({ error: "Task not found" }, 404);
   }
+  const targetWorkspaceId = existing.workspace_id;
 
   const existingAssignees = await c.env.DB.prepare(
     "SELECT member_id FROM task_assignees WHERE task_id = ? ORDER BY member_id"
@@ -2252,25 +2599,8 @@ api.patch("/tasks/:id", async (c) => {
     );
   }
 
-  if (!isPM && updates.status === "done") {
-    return c.json({ error: "Submit the task for PM review before it can be marked Done." }, 409);
-  }
-
   if (!isPM && existing.review_status === "pending" && updates.status !== undefined) {
     return c.json({ error: "This task is awaiting PM review." }, 409);
-  }
-
-  // Only PM can reopen a Done task.
-  if (
-    existing.status === "done" &&
-    updates.status !== undefined &&
-    updates.status !== "done" &&
-    !isPM
-  ) {
-    return c.json(
-      { error: "Forbidden. Only a PM can reopen a Done task." },
-      403
-    );
   }
 
   const nextStatus = updates.status ?? existing.status;
@@ -2300,7 +2630,7 @@ api.patch("/tasks/:id", async (c) => {
        WHERE ((workspace_id = ? AND is_active = 1) OR (is_system_admin = 1 AND is_active = 1))
          AND id IN (${placeholders})`
     )
-      .bind(member.workspace_id, ...nextAssigneeIds)
+      .bind(targetWorkspaceId, ...nextAssigneeIds)
       .all<{ id: number }>();
     if (targetMembers.results.length !== nextAssigneeIds.length) {
       return c.json({ error: "One or more assignees were not found in this workspace." }, 404);
@@ -2312,11 +2642,13 @@ api.patch("/tasks/:id", async (c) => {
   let nextReviewRequestedAt = existing.review_requested_at;
   let nextReviewedBy = existing.reviewed_by;
   let nextReviewedAt = existing.reviewed_at;
-  if (isPM && updates.status !== undefined && updates.status !== existing.status) {
+  if (updates.status !== undefined && updates.status !== existing.status) {
     if (updates.status === "done") {
-      nextReviewStatus = "approved";
-      nextReviewedBy = member.id;
-      nextReviewedAt = updatedAt;
+      if (isPM) {
+        nextReviewStatus = "approved";
+        nextReviewedBy = member.id;
+        nextReviewedAt = updatedAt;
+      }
     } else {
       nextReviewStatus = null;
       nextReviewRequestedAt = null;
@@ -2348,20 +2680,21 @@ api.patch("/tasks/:id", async (c) => {
     ),
   ];
   const shouldSyncVaultEntry =
-    Boolean(nextProof) &&
-    (
-      existing.review_status === "pending" ||
-      existing.review_status === "approved" ||
-      (isPM && nextStatus === "done")
-    ) &&
-    (
-      updates.proof_url !== undefined ||
-      updates.title !== undefined ||
-      updates.matkul !== undefined ||
-      (isPM && nextStatus === "done")
-    );
+    (isPM && nextStatus === "done") ||
+    (Boolean(nextProof) &&
+      (
+        existing.review_status === "pending" ||
+        existing.review_status === "approved" ||
+        nextStatus === "done"
+      ) &&
+      (
+        updates.proof_url !== undefined ||
+        updates.title !== undefined ||
+        updates.matkul !== undefined ||
+        nextStatus === "done"
+      ));
   if (shouldSyncVaultEntry) {
-    updatesBatch.push(taskProofVaultUpsert(c.env.DB, id, member.workspace_id, member.id));
+    updatesBatch.push(taskProofVaultUpsert(c.env.DB, id, targetWorkspaceId, member.id));
   }
   if (updates.assignee_ids !== undefined || updates.assignee_id !== undefined) {
     updatesBatch.push(
@@ -2388,7 +2721,7 @@ api.patch("/tasks/:id", async (c) => {
     .bind(id)
     .first<TaskRow>();
 
-  const assigneesByTask = await loadTaskAssignees(c.env.DB, member.workspace_id);
+  const assigneesByTask = await loadTaskAssignees(c.env.DB, targetWorkspaceId);
   return c.json({ task: updated ? enrichTaskWithAssignees(updated, assigneesByTask) : null });
 });
 
@@ -2398,16 +2731,17 @@ api.post("/tasks/:id/review", async (c) => {
 
   const member = c.get("member");
   const task = await c.env.DB.prepare(
-    `SELECT t.id, t.project_id, t.assignee_id, t.title, t.matkul, t.status, t.proof_url,
+    `SELECT t.id, t.project_id, p.workspace_id, t.assignee_id, t.title, t.matkul, t.status, t.proof_url,
             t.review_status, t.review_requested_at, t.reviewed_by, t.reviewed_at, t.review_comment,
             t.due_date, t.updated_at
      FROM tasks t
      INNER JOIN projects p ON p.id = t.project_id
-     WHERE t.id = ? AND p.workspace_id = ?`
+     WHERE t.id = ?${member.is_system_admin === 1 ? "" : " AND p.workspace_id = ?"}`
   )
-    .bind(id, member.workspace_id)
-    .first<TaskRow>();
+    .bind(...(member.is_system_admin === 1 ? [id] : [id, member.workspace_id]))
+    .first<TaskRow & { workspace_id: number }>();
   if (!task) return c.json({ error: "Task not found" }, 404);
+  const targetWorkspaceId = task.workspace_id;
 
   const parsed = taskReviewSchema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) {
@@ -2441,17 +2775,25 @@ api.post("/tasks/:id/review", async (c) => {
          WHERE id = ? AND project_id IN (
            SELECT id FROM projects WHERE workspace_id = ?
          ) AND COALESCE(review_status, '') != 'pending' AND status != 'done'`
-      ).bind(proofUrl ?? null, submittedAt, submittedAt, id, member.workspace_id),
+      ).bind(proofUrl ?? null, submittedAt, submittedAt, id, targetWorkspaceId),
     ];
     if (proofUrl) {
       statements.push(
-        taskProofVaultUpsert(c.env.DB, id, member.workspace_id, member.id, submittedAt)
+        taskProofVaultUpsert(c.env.DB, id, targetWorkspaceId, member.id, submittedAt)
       );
     }
     const results = await c.env.DB.batch(statements);
     if (!results[0]?.meta.changes) {
       return c.json({ error: "This task was already submitted or has been completed." }, 409);
     }
+    await notifyWorkspacePMs(c.env, {
+      workspaceId: targetWorkspaceId,
+      actorId: member.id,
+      kind: "task_review",
+      title: `${member.name} submitted a task for review`,
+      body: task.title,
+      taskId: id,
+    });
     return c.json({ submitted: true, review_status: "pending" });
   }
 
@@ -2465,13 +2807,13 @@ api.post("/tasks/:id/review", async (c) => {
   const reviewedAt = new Date().toISOString();
   const approved = parsed.data.action === "approve";
   const reviewComment = parsed.data.action === "request_changes" ? parsed.data.comment : null;
-  const result = await c.env.DB.prepare(
-    `UPDATE tasks
-     SET status = ?, review_status = ?, reviewed_by = ?, reviewed_at = ?, review_comment = ?, updated_at = ?
-     WHERE id = ? AND review_status = 'pending'
-       AND project_id IN (SELECT id FROM projects WHERE workspace_id = ?)`
-  )
-    .bind(
+  const reviewBatch = [
+    c.env.DB.prepare(
+      `UPDATE tasks
+       SET status = ?, review_status = ?, reviewed_by = ?, reviewed_at = ?, review_comment = ?, updated_at = ?
+       WHERE id = ? AND review_status = 'pending'
+         AND project_id IN (SELECT id FROM projects WHERE workspace_id = ?)`
+    ).bind(
       approved ? "done" : "doing",
       approved ? "approved" : "rejected",
       member.id,
@@ -2479,11 +2821,35 @@ api.post("/tasks/:id/review", async (c) => {
       reviewComment,
       reviewedAt,
       id,
-      member.workspace_id
-    )
-    .run();
-  if (!result.meta.changes) {
+      targetWorkspaceId
+    ),
+  ];
+  if (approved) {
+    reviewBatch.push(taskProofVaultUpsert(c.env.DB, id, targetWorkspaceId, member.id));
+  }
+  const reviewResults = await c.env.DB.batch(reviewBatch);
+  if (!reviewResults[0]?.meta.changes) {
     return c.json({ error: "This task is no longer awaiting review." }, 409);
+  }
+  const assignees = await c.env.DB.prepare(
+    `SELECT m.id FROM task_assignees ta
+     INNER JOIN members m ON m.id = ta.member_id
+     WHERE ta.task_id = ? AND m.id != ? AND m.is_active = 1`
+  )
+    .bind(id, member.id)
+    .all<{ id: number }>();
+  for (const assignee of assignees.results) {
+    await createNotification(c.env.DB, {
+      workspaceId: targetWorkspaceId,
+      recipientId: assignee.id,
+      actorId: member.id,
+      kind: approved ? "task_approved" : "task_rejected",
+      title: approved ? `Task approved: ${task.title}` : `Changes requested: ${task.title}`,
+      body: approved
+        ? `${member.name} approved this task and added it to Vault.`
+        : reviewComment || `${member.name} requested changes.`,
+      taskId: id,
+    });
   }
   const notification = sendReviewNotice(
     c.env,
@@ -2512,9 +2878,11 @@ api.delete("/tasks/:id", requirePM, async (c) => {
 
   const member = c.get("member");
   const result = await c.env.DB.prepare(
-    "DELETE FROM tasks WHERE id = ? AND EXISTS (SELECT 1 FROM projects WHERE projects.id = tasks.project_id AND projects.workspace_id = ?)"
+    member.is_system_admin === 1
+      ? "DELETE FROM tasks WHERE id = ?"
+      : "DELETE FROM tasks WHERE id = ? AND EXISTS (SELECT 1 FROM projects WHERE projects.id = tasks.project_id AND projects.workspace_id = ?)"
   )
-    .bind(id, member.workspace_id)
+    .bind(...(member.is_system_admin === 1 ? [id] : [id, member.workspace_id]))
     .run();
 
   if (!result.meta.changes) {
@@ -3192,19 +3560,29 @@ api.delete("/files/:id", requirePMOrSystemAdmin, async (c) => {
   }
 
   const file = await c.env.DB.prepare(
-    "SELECT workspace_id FROM files WHERE id = ?"
-  ).bind(id).first<{ workspace_id: number }>();
+    "SELECT workspace_id, task_id FROM files WHERE id = ?"
+  ).bind(id).first<{ workspace_id: number; task_id: number | null }>();
   if (
     !file ||
     (file.workspace_id !== member.workspace_id && member.is_system_admin !== 1)
   ) {
     return c.json({ error: "File not found" }, 404);
   }
-  const result = await c.env.DB.prepare(
-    "DELETE FROM files WHERE id = ? AND workspace_id = ?"
-  ).bind(id, file.workspace_id).run();
+  const deleteStatements = [
+    c.env.DB.prepare(
+      "DELETE FROM files WHERE id = ? AND workspace_id = ?"
+    ).bind(id, file.workspace_id),
+  ];
+  if (file.task_id !== null) {
+    deleteStatements.push(
+      c.env.DB.prepare(
+        "UPDATE tasks SET proof_url = NULL WHERE id = ? AND project_id IN (SELECT id FROM projects WHERE workspace_id = ?)"
+      ).bind(file.task_id, file.workspace_id)
+    );
+  }
+  const deleteResults = await c.env.DB.batch(deleteStatements);
 
-  if (!result.meta.changes) {
+  if (!deleteResults[0]?.meta.changes) {
     return c.json({ error: "File not found" }, 404);
   }
 

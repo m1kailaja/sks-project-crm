@@ -238,7 +238,7 @@ export function CreateTaskDialog({
           </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
-              <Label htmlFor="task-due">{t("Due date")} ({t("WIB")})</Label>
+              <Label htmlFor="task-due">{t("Due date")}</Label>
               <Input
                 id="task-due"
                 type="date"

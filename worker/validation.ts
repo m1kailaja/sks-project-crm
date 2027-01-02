@@ -27,6 +27,12 @@ function isSupportedPushEndpoint(value: string): boolean {
   }
 }
 
+export const pushEndpointSchema = z
+  .string()
+  .url()
+  .max(2048)
+  .refine(isSupportedPushEndpoint, { message: "Unsupported push service endpoint." });
+
 const optionalUrlSchema = z
   .string()
   .trim()
@@ -147,9 +153,7 @@ export const taskReviewSchema = z.discriminatedUnion("action", [
 ]);
 
 export const pushSubscriptionSchema = z.object({
-  endpoint: z.string().url().max(2048).refine(isSupportedPushEndpoint, {
-    message: "Unsupported push service endpoint.",
-  }),
+  endpoint: pushEndpointSchema,
   keys: z.object({
     p256dh: z.string().min(32).max(200),
     auth: z.string().min(16).max(100),

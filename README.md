@@ -121,6 +121,7 @@ This project uses Cloudflare Workers and D1. Before deployment:
    npm run db:migrate:remote
    ```
    Run this before deploying whenever the project includes new migrations.
+   Wrangler records applied migrations and applies only pending migration files. Keep the existing `database_id`: deploying the Worker and assets to the same D1 database does not replace its rows. `npm run deploy` does not migrate, seed, or reset D1.
 4. Configure production secrets and verify the sign-in routes are reachable. Set a random one-time `BOOTSTRAP_KEY` with `npx wrangler secret put BOOTSTRAP_KEY`. Do not enable `DEV_AUTH_BYPASS` in production.
 5. Build and deploy:
    ```bash
@@ -139,7 +140,7 @@ npx wrangler secret put VAPID_SUBJECT
 
 Use a real contact such as `mailto:you@example.com` for `VAPID_SUBJECT`. For local development, put all three values in the ignored `.dev.vars` file. Never commit the private key.
 
-The Worker sends attendance reminders 30 minutes after scheduled weekly classes to subscribed active workspace members, including PMs. The cron runs every minute for class reminders; deadline checks run every 15 minutes, and review decisions go to subscribed assignees. Deadline reminders stay at 09.00 WIB the day before. Members can enable or disable push from Settings. Apply all pending migrations, including `0013_task_deadline_time.sql`, before deploying this version.
+The Worker sends attendance reminders 30 minutes after scheduled weekly classes to subscribed active workspace members, including PMs. The cron runs every minute for class reminders; deadline checks run every 15 minutes, and review decisions go to subscribed assignees. Deadline reminders stay at 09.00 WIB the day before. Members can enable or disable push from Settings. Apply all pending migrations, including `0014_notifications.sql`, before deploying this version; it creates the in-app notifications table without deleting existing rows.
 
 Do **not** run `npm run db:seed:remote` for a real team workspace.
 

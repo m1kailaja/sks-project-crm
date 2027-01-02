@@ -4,6 +4,7 @@ import type {
   HelpRequest,
   ClassSchedule,
   Member,
+  NotificationItem,
   ProgressResponse,
   ProjectSummary,
   TaskItem,
@@ -358,9 +359,9 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify({ language }),
     }),
-  getPushSettings: () =>
-    apiFetch<{ configured: boolean; public_key: string | null; subscribed: boolean }>(
-      "/api/notifications/push-settings"
+  getPushSettings: (endpoint?: string) =>
+    apiFetch<{ configured: boolean; public_key: string | null; device_subscribed: boolean }>(
+      `/api/notifications/push-settings${endpoint ? `?endpoint=${encodeURIComponent(endpoint)}` : ""}`
     ),
   savePushSubscription: (subscription: {
     endpoint: string;
@@ -374,6 +375,39 @@ export const api = {
     apiFetch<{ unsubscribed: boolean }>("/api/notifications/push-subscription", {
       method: "DELETE",
       body: JSON.stringify({ endpoint }),
+    }),
+  getNotifications: () =>
+    apiFetch<{ notifications: NotificationItem[]; unreadCount: number }>(
+      "/api/notifications"
+    ),
+  markNotificationRead: (id: number) =>
+    apiFetch<{ read: boolean }>(`/api/notifications/${id}/read`, {
+      method: "PATCH",
+    }),
+  markAllNotificationsRead: () =>
+    apiFetch<{ readAll: boolean }>("/api/notifications/read-all", {
+      method: "POST",
+    }),
+  clearNotifications: () =>
+    apiFetch<{ deleted: number; push_cleared: boolean; push_errors: string[] }>(
+      "/api/notifications",
+      { method: "DELETE" }
+    ),
+  sendTestNotification: (payload: {
+    scope: "self" | "workspace" | "all";
+    title?: string;
+    body?: string;
+  }) =>
+    apiFetch<{
+      total_recipients: number;
+      in_app_sent: number;
+      push_configured: boolean;
+      push_delivered: number;
+      push_failed: number;
+      push_errors: string[];
+    }>("/api/notifications/test", {
+      method: "POST",
+      body: JSON.stringify(payload),
     }),
   deleteTask: (id: number) =>
     apiFetch<{ deleted: boolean; id: number }>(`/api/tasks/${id}`, {

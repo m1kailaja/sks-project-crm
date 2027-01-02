@@ -86,10 +86,7 @@ function canEditTask(task: TaskItem, me: Member): boolean {
 
 function canMoveToStatus(task: TaskItem, next: TaskStatus, me: Member): boolean {
   if (next === task.status) return false;
-  if (!canEditTask(task, me)) return false;
-  if (next === "done" && me.role !== "pm") return false;
-  if (task.status === "done" && next !== "done" && me.role !== "pm") return false;
-  return true;
+  return canEditTask(task, me);
 }
 
 interface DragState {
@@ -258,7 +255,6 @@ export function MyTasksPage({
   onRefresh,
   onToast,
   focusTaskId,
-  readOnly = false,
   workspaceLabel,
 }: {
   me: Member;
@@ -279,14 +275,13 @@ export function MyTasksPage({
   onRefresh: () => Promise<void>;
   onToast: (msg: string) => void;
   focusTaskId?: number;
-  readOnly?: boolean;
   workspaceLabel?: string;
 }) {
   const { t } = useLanguage();
   const reduce = useReducedMotion();
   const isPM = me.role === "pm";
-  const canManage = isPM && !readOnly;
-  const canDeleteTasks = isPM && !readOnly;
+  const canManage = isPM;
+  const canDeleteTasks = isPM;
   const [filter, setFilter] = useState<FilterKey>("all");
   const [menuId, setMenuId] = useState<number | null>(null);
   const [editingProofId, setEditingProofId] = useState<number | null>(null);
@@ -358,7 +353,6 @@ export function MyTasksPage({
 
   async function commitMove(task: TaskItem, next: TaskStatus) {
     setError(null);
-    if (readOnly) return;
     if (!canMoveToStatus(task, next, me)) {
       if (next === "done" && me.role !== "pm") {
         setError(t("Only a PM can mark a task Done. Submit it for review instead."));
@@ -389,7 +383,6 @@ export function MyTasksPage({
   }
 
   async function handleSaveProof(task: TaskItem) {
-    if (readOnly) return;
     setError(null);
     setBusyId(task.id);
     try {
@@ -405,7 +398,7 @@ export function MyTasksPage({
   }
 
   async function handleSaveDeadline(task: TaskItem) {
-    if (readOnly || !canManage) return;
+    if (!canManage) return;
     setError(null);
     setBusyId(task.id);
     try {
@@ -422,7 +415,6 @@ export function MyTasksPage({
   }
 
   async function submitForReview(task: TaskItem) {
-    if (readOnly) return;
     setError(null);
     setBusyId(task.id);
     try {
@@ -441,7 +433,6 @@ export function MyTasksPage({
     action: "approve" | "request_changes",
     comment?: string
   ) {
-    if (readOnly) return;
     setError(null);
     if (action === "request_changes" && !comment?.trim()) {
       setError(t("A comment is required when requesting changes."));
@@ -526,11 +517,9 @@ export function MyTasksPage({
   }, [gx, gy, reduce, me]);
 
   function startDrag(e: ReactPointerEvent<HTMLElement>, task: TaskItem) {
-    if (readOnly) return;
     if (e.pointerType === "touch" || e.button !== 0) return;
     if ((e.target as HTMLElement).closest("button,a,input,[role=menu]")) return;
     if (!canEditTask(task, me)) return;
-    if (task.status === "done" && me.role !== "pm") return;
     const wrap = wrapRef.current;
     if (!wrap) return;
     const r = e.currentTarget.getBoundingClientRect();
@@ -565,7 +554,7 @@ export function MyTasksPage({
         }
         id="fy-h-my-tasks"
       >
-        {isPM && !readOnly && (
+        {isPM && (
           <CreateTaskDialog
             projects={projects}
             members={members}
@@ -583,7 +572,6 @@ export function MyTasksPage({
       {workspaceLabel && (
         <p role="status" className="mb-4 rounded-xl bg-[var(--fy-soft)] px-4 py-3 text-sm text-foreground">
           {t("Alert source")}: <strong>{workspaceLabel}</strong>
-          {readOnly ? ` · ${t("Read-only view")}` : ""}
         </p>
       )}
 
@@ -646,7 +634,7 @@ export function MyTasksPage({
                 <div className="grid min-h-[60px] min-w-0 flex-1 grid-cols-[minmax(0,1fr)] content-start gap-3">
                   {list.map((task) => {
                     const editable = canEditTask(task, me);
-                    const draggable = !readOnly && editable && (task.status !== "done" || isPM);
+                    const draggable = editable;
                     const isPlaceholder = drag?.id === task.id;
                     const menuOpen = menuId === task.id;
                     const isEditingProof = editingProofId === task.id;
@@ -684,7 +672,7 @@ export function MyTasksPage({
                             task={task}
                             members={members}
                             q={q}
-                            canEdit={editable && !readOnly}
+                            canEdit={editable}
                             menuBtn={
                               editable || canManage ? (
                                 <button
@@ -706,7 +694,7 @@ export function MyTasksPage({
                             }
                           />
 
-                          {editable && !readOnly && !isPM && task.status !== "done" && task.review_status !== "pending" && (
+                          {editable && !isPM && task.status !== "done" && task.review_status !== "pending" && (
                             <div className="mt-3 border-t pt-3">
                               <button
                                 type="button"
@@ -835,7 +823,7 @@ export function MyTasksPage({
                             >
                               <div className="grid grid-cols-2 gap-2">
                                 <label className="space-y-1 text-xs text-muted-foreground">
-                                  {t("Due date")} ({t("WIB")})
+                                  {t("Due date")}
                                   <Input
                                     type="date"
                                     value={deadlineDateDraft}
@@ -905,7 +893,7 @@ export function MyTasksPage({
                               <p className="px-2.5 pb-1 pt-1.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--fy-faint)]">
                                 {t("Move to")}
                               </p>
-                              {COLUMNS.filter((target) => canManage || target.id !== "done").map((target) => {
+                              {COLUMNS.map((target) => {
                                 const isCurrent = target.id === task.status;
                                 const allowed = canMoveToStatus(task, target.id, me);
                                 return (
